@@ -164,6 +164,18 @@ Plan, not built yet:
   - Blocked = correct behaviour: NPR disallows us in robots.txt; NYT, Sky News, Politico return 403.
   - Washington Post pages hang until the 15 s timeout: 24 timeouts used most of the poll time. Led to two fixes: retry pending articles every poll, and count any non-OK page (not only blocks) in the per-host failure streak.
 - Search v0 on 2,342 real articles: 5-9 ms end to end (BM25 3-4 ms, snippets 2-5 ms).
+- After ~1 h of polling every 15 min (70 feeds): 2,438 articles, 1,964 with a body, 179 blocked, 64 failed, 231 still pending. Each poll adds 15-45 new articles and takes 45-80 s.
+- **First evaluation** (snapshot `60f0bbf10ea8`, 596 synthetic known-item queries):
+
+  | system | nDCG@10 | Recall@10 | MRR | p50 / p95 ms |
+  |---|---|---|---|---|
+  | bm25 (title weight 3) | 0.980 | 1.000 | 0.973 | 3.7 / 6.4 |
+  | bm25, title weight 1 | 0.974 (-0.006) | 0.998 | 0.966 (-0.007) | 3.7 / 6.4 |
+
+  - The synthetic set is near the ceiling for BM25: good as a regression check, too easy to rank systems. Comparing systems needs the hand-graded set.
+  - Title weight 3 helps headline queries (MRR +0.016) and is neutral on body queries: kept as default.
+  - Most misses are the same story from another outlet ranked above the target: a dedupe problem, not a relevance one.
+  - Fixes found by the trial run: the generator now skips articles dated after `as_of` (CBS publishes date-only times, some in the future), and drops one-letter leftovers of contractions ("I'd" → "d").
 - Known issues: the same story from several outlets fills the top results (planned: near-dup clustering); DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet (fix together with a URL migration, to avoid duplicate rows).
 
 ## 12. Left out on purpose
@@ -194,3 +206,4 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 | 2026-12-11 | Python 3.12 + uv, CPU-only torch, no hnswlib (D11) |
 | 2026-12-11 | SQLite FTS5 as search index for now, OpenSearch later (D12) |
 | 2026-12-11 | Collector: thread pool, one worker per host, single-thread DB writes (D13) |
+| 2026-12-11 | Evaluation harness: frozen snapshots, JSON datasets and run files, Markdown compare; hand grades 0-3 (D14) |
