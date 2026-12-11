@@ -17,7 +17,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | Component | Status |
 |---|---|
 | Project skeleton (uv, settings, CLI, lint/types/tests, CI) | **done** |
-| Collector (RSS poller + page fetch + extraction) | planned |
+| Collector (RSS poller + page fetch + extraction) | **done** (69 feeds in `configs/feeds.toml`) |
 | Storage (SQLite + FTS5 sync, repository interface) | **done** |
 | v0 search: BM25 + API | planned |
 | Dedupe / clustering | planned |
@@ -41,8 +41,9 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | D8 | Ranking signals | **Freshness decay, source prior, near-dup clustering** | Signals "beyond relevance" are where news ranking differs from generic search. | Learned LTR: not enough labels. |
 | D9 | Evaluation | **Two label sets, no LLM judge** (see section 8) | No labels exist and no LLM API. | LLM judge: unavailable. Cross-encoder as judge: circular. |
 | D10 | "Latest news" queries | **Deferred** | Needs the base pipeline first. | Planned approach in section 10. |
-| D12 | Search index backend | **SQLite FTS5 now**, OpenSearch later behind the `Retriever` interface | No Docker access on the dev machine, and FTS5 needs no server. Articles stay in SQLite (source of truth), the index can be rebuilt from it. | OpenSearch: better analyzers, highlighting, vectors; first choice once Docker is available. PostgreSQL as document store: drop-in later via the repository interface. |
 | D11 | Python and packaging | **Python 3.12 + uv** | Latest numpy/scipy/scikit-learn need 3.12+. torch, onnxruntime, faiss-cpu, trafilatura, sentence-transformers, fastapi all support it. uv gives a fast, locked, reproducible env. | 3.11: works but pins older numpy/scipy. 3.13/3.14: supported by most, but no gain here. |
+| D12 | Search index backend | **SQLite FTS5 now**, OpenSearch later behind the `Retriever` interface | No Docker access on the dev machine, and FTS5 needs no server. Articles stay in SQLite (source of truth), the index can be rebuilt from it. | OpenSearch: better analyzers, highlighting, vectors; first choice once Docker is available. PostgreSQL as document store: drop-in later via the repository interface. |
+| D13 | Collector concurrency | **Thread pool for network, one worker per host for pages, all DB writes on one thread** | Parallel across hosts, never parallel on one host; no SQLite write contention; simple to reason about. | asyncio: faster at large scale, more complex. A queue + separate fetcher workers: the scaling path (section 13). |
 
 ## 4. Stack
 
@@ -73,6 +74,15 @@ RSS feeds ──► collector ──► page fetch + extract ──► SQLite (a
 query ─► retrieve (BM25 [+ dense]) ─► fuse (RRF) ─► rerank ─► final score ─► snippet ─► JSON
                                                               (freshness, source, cluster)
 ```
+
+### Collector: one poll
+1. Fetch all feeds in parallel with conditional GET (ETag / Last-Modified, so unchanged feeds cost a 304).
+2. Parse items, canonicalize URLs (drop tracking params, fragments), skip URLs already stored.
+3. Store new items at once as `pending` (searchable via their feed description).
+4. Fetch pages of **all pending articles** (new ones and leftovers from earlier polls), newest first, one worker per host: robots.txt respected, ≥1 s between requests to a host, at most 50 pages per host per poll, host skipped for this poll after 3 non-OK pages in a row (blocked, timeout or empty extraction).
+5. Extract the main text (trafilatura). Under 200 chars counts as `failed`. Each host's results are saved as soon as that host is done.
+
+Feed failures are counted per feed (`error_count`) and never stop the poll. `newsengine collect` loops every 15 min; `--once` runs a single poll.
 
 ## 6. Data model (SQLite)
 - `articles`: id, canonical_url (unique), title, body, description, source (domain), published_at, indexed_at, fetch_status (ok / blocked / failed), cluster_id, language.
@@ -121,7 +131,9 @@ Plan, not built yet:
 - 7 of 8 sample feeds worked. Descriptions are short (median ~80-190 chars; Guardian ~590). Only Ars Technica ships body text. Feeds hold only 10-56 items, so polling must be continuous. ETag/Last-Modified only on some.
 - Article page fetch: 6 of 7 returned the page (5-16k chars of text with a naive regex); NYT returned 403. Paywalls and blocking are expected, so keep the RSS fallback and record `fetch_status`.
 - GDELT DOC API throttled every request. A raw 15-min file had ~1,440 URLs from ~263 domains, noisy, no body text.
-- Small index estimate (not measured): ~1k articles on first poll of ~50 feeds, then ~100-300/hour.
+- First real poll (2026-12-11, 69 feeds): 2,371 items, 2,280 new articles, 1,106 bodies extracted (median 4,090 chars), 30 blocked, 38 failed, 1,106 left pending (per-host cap), 475 s.
+  - Blocked = correct behaviour: NPR disallows us in robots.txt; NYT, Sky News, Politico return 403.
+  - Washington Post pages hang until the 15 s timeout: 24 timeouts used most of the poll time. Led to two fixes: retry pending articles every poll, and count any non-OK page (not only blocks) in the per-host failure streak.
 
 ## 12. Left out on purpose
 Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning, multilingual support, user personalization, Kubernetes/Terraform.
@@ -150,3 +162,4 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 | 2026-12-10 | "Latest" queries deferred (D10) |
 | 2026-12-11 | Python 3.12 + uv, CPU-only torch, no hnswlib (D11) |
 | 2026-12-11 | SQLite FTS5 as search index for now, OpenSearch later (D12) |
+| 2026-12-11 | Collector: thread pool, one worker per host, single-thread DB writes (D13) |

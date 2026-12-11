@@ -9,7 +9,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from newsengine.models import Article, FetchStatus, to_utc
+from newsengine.models import Article, FeedState, FetchStatus, to_utc
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +153,38 @@ class SQLiteArticleStore:
             )
         for row in cursor:
             yield _row_to_article(row)
+
+    def list_by_status(self, status: FetchStatus, limit: int) -> list[Article]:
+        rows = self._conn.execute(
+            "SELECT * FROM articles WHERE fetch_status = ? "
+            "ORDER BY published_at DESC, id DESC LIMIT ?",
+            (status.value, limit),
+        )
+        return [_row_to_article(row) for row in rows]
+
+    # ---------- FeedStateStore ----------
+
+    def get_feed_state(self, url: str) -> FeedState | None:
+        row = self._conn.execute("SELECT * FROM feeds WHERE url = ?", (url,)).fetchone()
+        if row is None:
+            return None
+        polled = row["last_polled_at"]
+        return FeedState(
+            url=row["url"],
+            last_polled_at=_from_db(polled) if polled else None,
+            etag=row["etag"],
+            last_modified=row["last_modified"],
+            error_count=row["error_count"],
+        )
+
+    def save_feed_state(self, state: FeedState) -> None:
+        polled = _to_db(state.last_polled_at) if state.last_polled_at else None
+        with self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO feeds (url, last_polled_at, etag, last_modified, "
+                "error_count) VALUES (?, ?, ?, ?, ?)",
+                (state.url, polled, state.etag, state.last_modified, state.error_count),
+            )
 
     # ---------- extras (not part of the interface) ----------
 

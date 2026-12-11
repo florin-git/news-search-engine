@@ -7,7 +7,10 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    "feedparser>=6.0.14",
+    "httpx>=0.29.0",
     "pydantic-settings>=2.6",
+    "trafilatura>=2.4.0",
     "typer>=0.15",
 ]
 
@@ -41,6 +44,10 @@ python_version = "3.12"
 strict = true
 files = ["src", "tests"]
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["feedparser"]  # ships no type information
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
