@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Data and indexes (generated locally, never committed)
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.npy
+
+# Secrets and local config
+.env
+.env.*
+
+# Conversation transcripts (dated exports)
+20??-??-??-*.txt
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
