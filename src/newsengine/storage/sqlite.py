@@ -2,14 +2,14 @@
 
 import logging
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from newsengine.models import Article, FeedState, FetchStatus, to_utc
+from newsengine.models import Article, FeedState, FetchStatus, iso_utc
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +43,7 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _to_db(value: datetime) -> str:
-    """Serialize as fixed-width ISO 8601 in UTC, so string order equals time order."""
-    return to_utc(value).isoformat(timespec="seconds")
+_to_db = iso_utc  # storage format for every datetime column
 
 
 def _from_db(value: str) -> datetime:
@@ -128,6 +126,15 @@ class SQLiteArticleStore:
     def get(self, article_id: int) -> Article | None:
         row = self._conn.execute("SELECT * FROM articles WHERE id = ?", (article_id,)).fetchone()
         return _row_to_article(row) if row else None
+
+    def get_many(self, article_ids: Sequence[int]) -> dict[int, Article]:
+        if not article_ids:
+            return {}
+        placeholders = ",".join("?" * len(article_ids))
+        rows = self._conn.execute(
+            f"SELECT * FROM articles WHERE id IN ({placeholders})", list(article_ids)
+        )
+        return {row["id"]: _row_to_article(row) for row in rows}
 
     def get_by_url(self, url: str) -> Article | None:
         row = self._conn.execute("SELECT * FROM articles WHERE url = ?", (url,)).fetchone()

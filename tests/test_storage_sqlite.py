@@ -205,3 +205,12 @@ def test_list_by_status_newest_first_with_limit(store: SQLiteArticleStore) -> No
     assert [a.url for a in store.list_by_status(FetchStatus.OK, limit=10)] == [
         "https://a.example.com/ok"
     ]
+
+
+def test_get_many(store: SQLiteArticleStore) -> None:
+    first = store.upsert(make_article(url="https://a.example.com/1"))
+    second = store.upsert(make_article(url="https://a.example.com/2"))
+    found = store.get_many([second, 999, first])
+    assert set(found) == {first, second}
+    assert found[second].url == "https://a.example.com/2"
+    assert store.get_many([]) == {}

@@ -1,0 +1,54 @@
+"""BM25 retrieval with SQLite FTS5."""
+
+import sqlite3
+
+from newsengine.models import iso_utc
+from newsengine.search.base import Candidate, Query
+from newsengine.search.text import query_terms
+
+
+def build_match_expression(text: str) -> str | None:
+    """Turn free text into a safe FTS5 MATCH expression, or None if nothing to search.
+
+    Each term is double-quoted, so user input can never inject FTS5 syntax
+    (AND, NEAR, column filters, `*`, unbalanced quotes...). Terms are OR-ed: BM25 then
+    ranks documents matching more (and rarer) terms higher. FTS5 applies the index
+    tokenizer (Porter stemming) to quoted terms too, so "elections" matches "election".
+    """
+    terms = query_terms(text)
+    if not terms:
+        return None
+    return " OR ".join(f'"{term}"' for term in terms)
+
+
+class FTS5Retriever:
+    """`Retriever` over the `articles_fts` table. `title_weight` boosts title matches."""
+
+    name = "bm25"
+
+    def __init__(self, connection: sqlite3.Connection, title_weight: float = 3.0) -> None:
+        self._conn = connection
+        self._title_weight = title_weight
+
+    def retrieve(self, query: Query, limit: int) -> list[Candidate]:
+        expression = build_match_expression(query.text)
+        if expression is None:
+            return []
+
+        # bm25() returns lower-is-better negative numbers; negate so higher = better.
+        sql = (
+            "SELECT articles_fts.rowid AS id, -bm25(articles_fts, ?, 1.0) AS score "
+            "FROM articles_fts JOIN articles ON articles.id = articles_fts.rowid "
+            "WHERE articles_fts MATCH ?"
+        )
+        params: list[object] = [self._title_weight, expression]
+        if query.as_of is not None:
+            sql += " AND articles.published_at <= ?"
+            params.append(iso_utc(query.as_of))
+        sql += " ORDER BY score DESC, articles.published_at DESC LIMIT ?"
+        params.append(limit)
+
+        return [
+            Candidate(article_id=row[0], score=row[1], features={self.name: row[1]})
+            for row in self._conn.execute(sql, params)
+        ]

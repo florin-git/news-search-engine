@@ -1,7 +1,7 @@
 # DESIGN: News Search Engine
 
 Living document: design choices, reasons, and status. Update it when a decision changes (see the Decision log at the end).
-Last updated: 2026-12-11 · Status: skeleton in place, building step by step (see section 2).
+Last updated: 2026-12-11 · Status: ingestion and BM25 search work; evaluation next (see section 2).
 
 ---
 
@@ -19,7 +19,8 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | Project skeleton (uv, settings, CLI, lint/types/tests, CI) | **done** |
 | Collector (RSS poller + page fetch + extraction) | **done** (69 feeds in `configs/feeds.toml`) |
 | Storage (SQLite + FTS5 sync, repository interface) | **done** |
-| v0 search: BM25 + API | planned |
+| v0 search: BM25 pipeline, snippets, CLI | **done** |
+| API | planned |
 | Dedupe / clustering | planned |
 | v1 dense retrieval + RRF fusion | planned |
 | v2 cross-encoder rerank | planned |
@@ -103,7 +104,10 @@ Feed failures are counted per feed (`error_count`) and never stop the poll. `new
 | v1 | Near-dup clustering, freshness decay, dense retrieval + RRF | Each measured in the ablation table |
 | v2 | Cross-encoder rerank on top-30, final score blend | Weights tuned on dev queries, reported on held-out |
 
-- **Snippet:** at query time, split the body into sentence windows (~300-500 chars), score against the query, return the best one (query terms highlighted). No chunk index in v0.
+- **Pipeline (`Searcher`):** retrieve (top 100) → ranking stages (none in v0) → keep top k → hydrate articles → snippets. Every stage is timed. CLI, API and evaluation share it.
+- **Query parsing:** lowercase word tokens, stopwords dropped (unless the query is only stopwords), each term double-quoted and OR-ed. Quoting makes user input unable to inject FTS5 syntax; BM25 ranks docs matching more and rarer terms higher. Title weight 3× body.
+- **`as_of`:** hides articles published after a given time, for reproducible evaluation on a moving index.
+- **Snippet:** at query time, split the text into sentences, take windows of whole sentences up to 400 chars, pick the window covering the most distinct query terms (light stemming); ties go to the earlier window; no match → the lead. Highlighting is left to the client. No chunk index in v0.
 - **Chunking:** v0 indexes whole articles (news is short). Dense embeds title + first ~256 tokens. Real passage chunks (~200 tokens, title-prefixed) only if dense results show a need. Chunk scores would aggregate to article by max.
 - **API response:** `{query, took_ms, timings, results: [{title, url, source, published_at, snippet, score}]}`. Full text is never returned.
 
@@ -134,6 +138,8 @@ Plan, not built yet:
 - First real poll (2026-12-11, 69 feeds): 2,371 items, 2,280 new articles, 1,106 bodies extracted (median 4,090 chars), 30 blocked, 38 failed, 1,106 left pending (per-host cap), 475 s.
   - Blocked = correct behaviour: NPR disallows us in robots.txt; NYT, Sky News, Politico return 403.
   - Washington Post pages hang until the 15 s timeout: 24 timeouts used most of the poll time. Led to two fixes: retry pending articles every poll, and count any non-OK page (not only blocks) in the per-host failure streak.
+- Search v0 on 2,342 real articles: 5-9 ms end to end (BM25 3-4 ms, snippets 2-5 ms).
+- Known issues: the same story from several outlets fills the top results (planned: near-dup clustering); DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet (fix together with a URL migration, to avoid duplicate rows).
 
 ## 12. Left out on purpose
 Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning, multilingual support, user personalization, Kubernetes/Terraform.

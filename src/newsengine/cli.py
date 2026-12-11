@@ -1,5 +1,7 @@
 """Command-line interface. A thin adapter: it parses arguments and calls the core library."""
 
+import json
+from datetime import UTC, datetime
 from typing import Annotated
 
 import typer
@@ -10,6 +12,8 @@ from newsengine.ingest.collector import run_periodically
 from newsengine.ingest.factory import build_collector, build_http_client
 from newsengine.ingest.feeds import load_feed_sources
 from newsengine.log import configure_logging
+from newsengine.search import Query, SearchResponse
+from newsengine.search.factory import build_searcher
 from newsengine.storage import SQLiteArticleStore
 
 app = typer.Typer(help="News search engine.", no_args_is_help=True)
@@ -79,3 +83,48 @@ def stats() -> None:
         typer.echo(f"articles: {store.count()}")
         for status, n in store.count_by_status().items():
             typer.echo(f"  {status.value}: {n}")
+
+
+def _parse_as_of(value: str | None) -> datetime | None:
+    """ISO 8601 date or datetime; without a time zone it is read as UTC."""
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise typer.BadParameter(f"not an ISO date/time: {value!r}") from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _print_response(response: SearchResponse) -> None:
+    if not response.results:
+        typer.echo("No results.")
+    for rank, r in enumerate(response.results, start=1):
+        when = r.published_at.strftime("%Y-%m-%d %H:%M UTC")
+        typer.echo(f"{rank:2d}. {r.title}")
+        typer.echo(f"    {r.source} · {when} · score {r.score:.2f}")
+        typer.echo(f"    {r.url}")
+        typer.echo(f"    {r.snippet}\n")
+    stages = " · ".join(f"{name} {ms:.1f} ms" for name, ms in response.timings_ms.items())
+    typer.echo(f"{response.candidates} candidates · {stages} · total {response.total_ms:.1f} ms")
+
+
+@app.command()
+def search(
+    query: Annotated[str, typer.Argument(help="What to search for.")],
+    k: Annotated[int, typer.Option("-k", min=1, max=100, help="Number of results.")] = 10,
+    as_of: Annotated[
+        str | None, typer.Option(help="Only articles published up to this ISO date/time.")
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Search the stored articles."""
+    settings = get_settings()
+    with SQLiteArticleStore(settings.db_path) as store:
+        response = build_searcher(settings, store).search(
+            Query(text=query, k=k, as_of=_parse_as_of(as_of))
+        )
+    if as_json:
+        typer.echo(json.dumps(response.to_dict(), indent=2, ensure_ascii=False))
+    else:
+        _print_response(response)
