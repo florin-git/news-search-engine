@@ -41,6 +41,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | D8 | Ranking signals | **Freshness decay, source prior, near-dup clustering** | Signals "beyond relevance" are where news ranking differs from generic search. | Learned LTR: not enough labels. |
 | D9 | Evaluation | **Two label sets, no LLM judge** (see section 8) | No labels exist and no LLM API. | LLM judge: unavailable. Cross-encoder as judge: circular. |
 | D10 | "Latest news" queries | **Deferred** | Needs the base pipeline first. | Planned approach in section 10. |
+| D12 | Search index backend | **SQLite FTS5 now**, OpenSearch later behind the `Retriever` interface | No Docker access on the dev machine, and FTS5 needs no server. Articles stay in SQLite (source of truth), the index can be rebuilt from it. | OpenSearch: better analyzers, highlighting, vectors; first choice once Docker is available. PostgreSQL as document store: drop-in later via the repository interface. |
 | D11 | Python and packaging | **Python 3.12 + uv** | Latest numpy/scipy/scikit-learn need 3.12+. torch, onnxruntime, faiss-cpu, trafilatura, sentence-transformers, fastapi all support it. uv gives a fast, locked, reproducible env. | 3.11: works but pins older numpy/scipy. 3.13/3.14: supported by most, but no gain here. |
 
 ## 4. Stack
@@ -145,3 +146,4 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 | 2026-12-10 | Small index, a few hours of polling (D5) |
 | 2026-12-10 | "Latest" queries deferred (D10) |
 | 2026-12-11 | Python 3.12 + uv, CPU-only torch, no hnswlib (D11) |
+| 2026-12-11 | SQLite FTS5 as search index for now, OpenSearch later (D12) |
