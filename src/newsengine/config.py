@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     max_pages_per_host: int = Field(default=50, ge=0)
     min_body_chars: int = Field(default=200, ge=0)
 
+    # Search
+    title_weight: float = Field(default=3.0, gt=0)  # BM25 weight of title vs body (1.0)
+    candidate_limit: int = Field(default=100, ge=1)  # retrieved before ranking stages
+    snippet_chars: int = Field(default=400, ge=50)
+
     @property
     def db_path(self) -> Path:
         """Location of the SQLite database."""

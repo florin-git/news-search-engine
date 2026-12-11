@@ -1,6 +1,6 @@
 """Storage interface. Callers depend on this, not on a concrete database."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -19,6 +19,10 @@ class ArticleRepository(Protocol):
 
     def get(self, article_id: int) -> Article | None:
         """Return the article with this id, or None."""
+        ...
+
+    def get_many(self, article_ids: Sequence[int]) -> dict[int, Article]:
+        """Articles by id, in one round trip. Unknown ids are simply absent."""
         ...
 
     def get_by_url(self, url: str) -> Article | None:

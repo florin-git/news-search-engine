@@ -21,6 +21,11 @@ def to_utc(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+def iso_utc(value: datetime) -> str:
+    """Fixed-width ISO 8601 in UTC (seconds). String order equals time order."""
+    return to_utc(value).isoformat(timespec="seconds")
+
+
 @dataclass(frozen=True, slots=True)
 class Article:
     """One news article.

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,9 @@ from newsengine import __version__, cli
 from newsengine.cli import app
 from newsengine.ingest.collector import PollReport
 from newsengine.ingest.feeds import FeedSource
+from newsengine.models import FetchStatus
+from newsengine.storage import SQLiteArticleStore
+from tests.factories import make_article
 
 runner = CliRunner()
 
@@ -55,6 +59,40 @@ def test_collect_once_runs_one_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert polled == [[FeedSource("https://a.example.com/rss", "A")]]
     assert "1 feeds from" in result.stdout
     assert "feeds ok=1" in result.stdout
+
+
+def seed_db() -> None:
+    with SQLiteArticleStore(Path("data") / "news.db") as store:
+        store.upsert(
+            make_article(
+                title="Floods hit the northern coast",
+                body="Heavy rain caused floods. Thousands moved to shelters.",
+                fetch_status=FetchStatus.OK,
+            )
+        )
+
+
+def test_search_prints_ranked_results() -> None:
+    seed_db()
+    result = runner.invoke(app, ["search", "floods", "-k", "5"])
+    assert result.exit_code == 0, result.output
+    assert " 1. Floods hit the northern coast" in result.stdout
+    assert "https://news.example.com/world/story-1" in result.stdout
+    assert "1 candidates" in result.stdout
+
+
+def test_search_json_and_as_of() -> None:
+    seed_db()
+    result = runner.invoke(app, ["search", "floods", "--json", "--as-of", "2026-12-01"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["as_of"] == "2026-12-01T00:00:00+00:00"
+    assert data["results"] == []  # the article is from 2026-12-10
+
+
+def test_search_rejects_bad_as_of() -> None:
+    result = runner.invoke(app, ["search", "floods", "--as-of", "yesterday"])
+    assert result.exit_code != 0
 
 
 def test_no_arguments_shows_help() -> None:
