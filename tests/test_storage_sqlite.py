@@ -1,0 +1,170 @@
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from newsengine.models import FetchStatus
+from newsengine.storage import ArticleRepository, SQLiteArticleStore
+from newsengine.storage.sqlite import SCHEMA_VERSION
+from tests.factories import DEFAULT_TIME, make_article
+
+NOW = datetime(2026, 12, 11, 8, 30, tzinfo=UTC)
+
+
+@pytest.fixture
+def store() -> Iterator[SQLiteArticleStore]:
+    with SQLiteArticleStore(":memory:", clock=lambda: NOW) as s:
+        yield s
+
+
+def fts_ids(store: SQLiteArticleStore, query: str) -> list[int]:
+    rows = store.connection.execute(
+        "SELECT rowid FROM articles_fts WHERE articles_fts MATCH ? ORDER BY rowid", (query,)
+    )
+    return [row[0] for row in rows]
+
+
+# ---------- schema and lifecycle ----------
+
+
+def test_store_satisfies_the_repository_interface(store: SQLiteArticleStore) -> None:
+    repo: ArticleRepository = store  # checked by mypy
+    assert repo.count() == 0
+
+
+def test_file_database_persists_and_uses_wal(tmp_path: Path) -> None:
+    db = tmp_path / "nested" / "news.db"
+    with SQLiteArticleStore(db) as store:
+        store.upsert(make_article())
+        mode = store.connection.execute("PRAGMA journal_mode").fetchone()[0]
+    assert mode == "wal"
+    with SQLiteArticleStore(db) as reopened:  # schema init is idempotent
+        assert reopened.count() == 1
+
+
+def test_schema_version_is_recorded(store: SQLiteArticleStore) -> None:
+    assert store.connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_newer_schema_version_is_refused(tmp_path: Path) -> None:
+    db = tmp_path / "news.db"
+    with SQLiteArticleStore(db) as store:
+        store.connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    with pytest.raises(RuntimeError, match="newer"):
+        SQLiteArticleStore(db)
+
+
+# ---------- upsert and reads ----------
+
+
+def test_upsert_then_read_back(store: SQLiteArticleStore) -> None:
+    article = make_article(body="Full text.", fetch_status=FetchStatus.OK, language="en")
+    article_id = store.upsert(article)
+
+    loaded = store.get(article_id)
+    assert loaded is not None
+    assert loaded.id == article_id
+    assert loaded.url == article.url
+    assert loaded.body == "Full text."
+    assert loaded.fetch_status is FetchStatus.OK
+    assert loaded.published_at == DEFAULT_TIME
+    assert loaded.published_at.tzinfo is not None
+    assert loaded.indexed_at == NOW
+    assert store.get_by_url(article.url) == loaded
+    assert store.exists(article.url)
+
+
+def test_missing_rows_return_none(store: SQLiteArticleStore) -> None:
+    assert store.get(42) is None
+    assert store.get_by_url("https://nowhere.example.com") is None
+    assert not store.exists("https://nowhere.example.com")
+
+
+def test_upsert_same_url_updates_in_place(store: SQLiteArticleStore) -> None:
+    first_id = store.upsert(make_article(title="Old title"))
+    second_id = store.upsert(make_article(title="New title"))
+    assert first_id == second_id
+    assert store.count() == 1
+    loaded = store.get(first_id)
+    assert loaded is not None and loaded.title == "New title"
+
+
+def test_reseeing_feed_item_keeps_fetched_body(store: SQLiteArticleStore) -> None:
+    store.upsert(make_article(body="Full text.", fetch_status=FetchStatus.OK))
+    # Next poll: the same item arrives from the feed again, without a body.
+    store.upsert(make_article(body="", fetch_status=FetchStatus.PENDING, description=""))
+    loaded = store.get_by_url(make_article().url)
+    assert loaded is not None
+    assert loaded.body == "Full text."
+    assert loaded.fetch_status is FetchStatus.OK
+    assert loaded.description == "Heavy rain caused floods along the coast."
+
+
+def test_first_indexed_at_and_published_at_win(tmp_path: Path) -> None:
+    times = iter([NOW, NOW + timedelta(hours=1)])
+    with SQLiteArticleStore(tmp_path / "news.db", clock=lambda: next(times)) as store:
+        store.upsert(make_article())
+        store.upsert(make_article(published_at=DEFAULT_TIME + timedelta(days=1)))
+        loaded = store.get_by_url(make_article().url)
+    assert loaded is not None
+    assert loaded.indexed_at == NOW
+    assert loaded.published_at == DEFAULT_TIME
+
+
+def test_iter_articles_newest_first_and_since_filter(store: SQLiteArticleStore) -> None:
+    for days_ago in (3, 1, 2):
+        store.upsert(
+            make_article(
+                url=f"https://news.example.com/{days_ago}",
+                published_at=DEFAULT_TIME - timedelta(days=days_ago),
+            )
+        )
+    urls = [a.url for a in store.iter_articles()]
+    assert urls == [f"https://news.example.com/{d}" for d in (1, 2, 3)]
+
+    recent = [a.url for a in store.iter_articles(since=DEFAULT_TIME - timedelta(days=2))]
+    assert recent == ["https://news.example.com/1", "https://news.example.com/2"]
+
+
+def test_count_by_status_includes_every_status(store: SQLiteArticleStore) -> None:
+    store.upsert(make_article(url="https://a.example.com/1"))
+    store.upsert(make_article(url="https://a.example.com/2", fetch_status=FetchStatus.OK))
+    counts = store.count_by_status()
+    assert counts[FetchStatus.PENDING] == 1
+    assert counts[FetchStatus.OK] == 1
+    assert counts[FetchStatus.BLOCKED] == 0
+    assert set(counts) == set(FetchStatus)
+
+
+# ---------- full-text index sync ----------
+
+
+def test_fts_indexes_description_until_body_arrives(store: SQLiteArticleStore) -> None:
+    article_id = store.upsert(make_article(description="Rain caused floods."))
+    assert fts_ids(store, "rain") == [article_id]
+
+    store.upsert(
+        make_article(
+            description="Rain caused floods.",
+            body="Bridges collapsed overnight.",
+            fetch_status=FetchStatus.OK,
+        )
+    )
+    assert fts_ids(store, "bridges") == [article_id]
+    assert fts_ids(store, "rain") == []  # body replaced the description in the index
+
+
+def test_fts_title_update_and_stemming(store: SQLiteArticleStore) -> None:
+    article_id = store.upsert(make_article(title="Elections postponed"))
+    assert fts_ids(store, "election") == [article_id]  # porter stemming
+    store.upsert(make_article(title="Markets rally"))
+    assert fts_ids(store, "election") == []
+    assert fts_ids(store, "title:market") == [article_id]
+
+
+def test_fts_follows_deletes(store: SQLiteArticleStore) -> None:
+    article_id = store.upsert(make_article())
+    with store.connection:
+        store.connection.execute("DELETE FROM articles WHERE id = ?", (article_id,))
+    assert fts_ids(store, "floods") == []

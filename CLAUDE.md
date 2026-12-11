@@ -12,6 +12,8 @@
 - **torch is CPU-only**: install from the PyTorch CPU index via `[tool.uv.sources]` (the default Linux build pulls several GB of CUDA libraries).
 - Avoid `hnswlib` (no prebuilt wheels, needs a compiler). Vector search: `faiss-cpu` or plain numpy.
 - Quality tools: `ruff` (lint + format), `mypy` (types), `pytest`. One command runs all of them: `make check`.
+- When two options are close, prefer widely used production tools: PostgreSQL, OpenSearch, Vespa, GitHub Actions, Kubernetes, Terraform.
+- No Docker on the dev machine for now: anything that needs a server stays optional, behind an interface.
 - Heavy or optional dependencies (torch, sentence-transformers, faiss) go in optional dependency groups, so the core and the API install fast.
 
 ## Workflow
