@@ -1,7 +1,7 @@
 # DESIGN: News Search Engine
 
 Living document: design choices, reasons, and status. Update it when a decision changes (see the Decision log at the end).
-Last updated: 2026-12-10 · Status: design draft, no code yet.
+Last updated: 2026-12-11 · Status: skeleton in place, building step by step (see section 2).
 
 ---
 
@@ -16,6 +16,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 
 | Component | Status |
 |---|---|
+| Project skeleton (uv, settings, CLI, lint/types/tests, CI) | **done** |
 | Collector (RSS poller + page fetch + extraction) | planned |
 | Storage (SQLite) | planned |
 | v0 search: BM25 + API | planned |
