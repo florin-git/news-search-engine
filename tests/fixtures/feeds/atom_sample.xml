@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Example Science</title>
+  <id>urn:example:science</id>
+  <updated>2026-12-10T08:00:00Z</updated>
+  <entry>
+    <title>New exoplanet found</title>
+    <link href="https://science.example.org/exoplanet"/>
+    <id>urn:example:science:1</id>
+    <updated>2026-12-10T08:00:00Z</updated>
+    <summary type="html">&lt;p&gt;Astronomers report a rocky planet.&lt;/p&gt;</summary>
+  </entry>
+</feed>

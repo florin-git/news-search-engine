@@ -4,7 +4,7 @@ Search news articles collected from RSS feeds. Results are ranked articles, each
 
 Design choices, status and reasoning live in [DESIGN.md](DESIGN.md).
 
-> Status: early development. Only the project skeleton exists so far.
+> Status: early development. Ingestion works; search comes next (see DESIGN.md, section 2).
 
 ## Requirements
 - [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you)
@@ -17,6 +17,16 @@ uv run newsengine --help
 make check             # lint + type check + tests
 ```
 
+## Collecting news
+```bash
+uv run newsengine collect --once   # one poll over configs/feeds.toml
+uv run newsengine collect          # poll every 15 minutes until Ctrl-C
+uv run newsengine stats            # articles stored, per fetch status
+```
+The collector respects robots.txt, waits at least 1 s between requests to the same host, and uses conditional GET for feeds. Edit `configs/feeds.toml` to change sources.
+
+Network tests are skipped by default. Run them with `uv run pytest -m integration`.
+
 ## Configuration
 Settings are read from environment variables prefixed with `NEWSENGINE_`, or from a `.env` file.
 
@@ -25,11 +35,20 @@ Settings are read from environment variables prefixed with `NEWSENGINE_`, or fro
 | `NEWSENGINE_DATA_DIR` | `data` | Where the database and indexes are stored |
 | `NEWSENGINE_DB_FILENAME` | `news.db` | SQLite file name inside the data dir |
 | `NEWSENGINE_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
+| `NEWSENGINE_FEEDS_FILE` | `configs/feeds.toml` | Feed list |
+| `NEWSENGINE_POLL_INTERVAL_MIN` | `15` | Minutes between polls |
+| `NEWSENGINE_PER_HOST_DELAY_S` | `1.0` | Minimum seconds between requests to one host |
+| `NEWSENGINE_MAX_PAGES_PER_HOST` | `50` | Page fetches per host per poll |
+
+All settings are in `src/newsengine/config.py`.
 
 ## Project layout
 ```
 src/newsengine/   core library (CLI and API are thin adapters over it)
-tests/            unit tests, no network
+  ingest/         feeds, URL canonicalization, polite HTTP, extraction, collector
+  storage/        SQLite repository + FTS5 index
+configs/          feed list
+tests/            unit tests (no network) + fixtures
 DESIGN.md         design decisions and status
 ```
 

@@ -1,0 +1,359 @@
+# RSS/Atom feeds polled by `newsengine collect`.
+# Each entry: url (required), name (required), category (optional, free text).
+# Mix of general, regional and topical sources, English only for now.
+
+# ---------- General / world ----------
+[[feeds]]
+url = "https://feeds.bbci.co.uk/news/world/rss.xml"
+name = "BBC World"
+category = "world"
+
+[[feeds]]
+url = "https://feeds.bbci.co.uk/news/business/rss.xml"
+name = "BBC Business"
+category = "business"
+
+[[feeds]]
+url = "https://feeds.bbci.co.uk/news/technology/rss.xml"
+name = "BBC Technology"
+category = "technology"
+
+[[feeds]]
+url = "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"
+name = "BBC Science"
+category = "science"
+
+[[feeds]]
+url = "https://feeds.bbci.co.uk/news/health/rss.xml"
+name = "BBC Health"
+category = "health"
+
+[[feeds]]
+url = "https://feeds.bbci.co.uk/news/politics/rss.xml"
+name = "BBC Politics"
+category = "politics"
+
+[[feeds]]
+url = "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml"
+name = "BBC Entertainment"
+category = "culture"
+
+[[feeds]]
+url = "https://feeds.bbci.co.uk/sport/rss.xml"
+name = "BBC Sport"
+category = "sport"
+
+[[feeds]]
+url = "https://www.theguardian.com/world/rss"
+name = "Guardian World"
+category = "world"
+
+[[feeds]]
+url = "https://www.theguardian.com/business/rss"
+name = "Guardian Business"
+category = "business"
+
+[[feeds]]
+url = "https://www.theguardian.com/technology/rss"
+name = "Guardian Technology"
+category = "technology"
+
+[[feeds]]
+url = "https://www.theguardian.com/science/rss"
+name = "Guardian Science"
+category = "science"
+
+[[feeds]]
+url = "https://www.theguardian.com/environment/rss"
+name = "Guardian Environment"
+category = "environment"
+
+[[feeds]]
+url = "https://www.theguardian.com/us-news/rss"
+name = "Guardian US"
+category = "us"
+
+[[feeds]]
+url = "https://www.theguardian.com/sport/rss"
+name = "Guardian Sport"
+category = "sport"
+
+[[feeds]]
+url = "https://www.theguardian.com/culture/rss"
+name = "Guardian Culture"
+category = "culture"
+
+[[feeds]]
+url = "https://rss.nytimes.com/services/xml/rss/nyt/World.xml"
+name = "NYT World"
+category = "world"
+
+[[feeds]]
+url = "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml"
+name = "NYT Business"
+category = "business"
+
+[[feeds]]
+url = "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml"
+name = "NYT Technology"
+category = "technology"
+
+[[feeds]]
+url = "https://rss.nytimes.com/services/xml/rss/nyt/Science.xml"
+name = "NYT Science"
+category = "science"
+
+[[feeds]]
+url = "https://www.aljazeera.com/xml/rss/all.xml"
+name = "Al Jazeera"
+category = "world"
+
+[[feeds]]
+url = "https://feeds.npr.org/1001/rss.xml"
+name = "NPR News"
+category = "world"
+
+[[feeds]]
+url = "https://feeds.npr.org/1004/rss.xml"
+name = "NPR World"
+category = "world"
+
+[[feeds]]
+url = "https://feeds.npr.org/1006/rss.xml"
+name = "NPR Business"
+category = "business"
+
+[[feeds]]
+url = "https://feeds.npr.org/1007/rss.xml"
+name = "NPR Science"
+category = "science"
+
+[[feeds]]
+url = "https://feeds.npr.org/1019/rss.xml"
+name = "NPR Technology"
+category = "technology"
+
+[[feeds]]
+url = "https://feeds.npr.org/1128/rss.xml"
+name = "NPR Health"
+category = "health"
+
+[[feeds]]
+url = "https://feeds.skynews.com/feeds/rss/world.xml"
+name = "Sky News World"
+category = "world"
+
+[[feeds]]
+url = "https://feeds.skynews.com/feeds/rss/business.xml"
+name = "Sky News Business"
+category = "business"
+
+[[feeds]]
+url = "https://rss.dw.com/rdf/rss-en-all"
+name = "Deutsche Welle"
+category = "world"
+
+[[feeds]]
+url = "https://www.france24.com/en/rss"
+name = "France 24"
+category = "world"
+
+[[feeds]]
+url = "https://www.independent.co.uk/news/world/rss"
+name = "The Independent World"
+category = "world"
+
+[[feeds]]
+url = "https://www.cbsnews.com/latest/rss/main"
+name = "CBS News"
+category = "us"
+
+[[feeds]]
+url = "https://abcnews.go.com/abcnews/topstories"
+name = "ABC News (US)"
+category = "us"
+
+[[feeds]]
+url = "https://moxie.foxnews.com/google-publisher/latest.xml"
+name = "Fox News"
+category = "us"
+
+[[feeds]]
+url = "https://feeds.washingtonpost.com/rss/world"
+name = "Washington Post World"
+category = "world"
+
+[[feeds]]
+url = "https://www.latimes.com/world-nation/rss2.0.xml"
+name = "LA Times World & Nation"
+category = "world"
+
+[[feeds]]
+url = "https://rss.politico.com/politics-news.xml"
+name = "Politico"
+category = "politics"
+
+[[feeds]]
+url = "https://thehill.com/news/feed/"
+name = "The Hill"
+category = "politics"
+
+[[feeds]]
+url = "https://www.vox.com/rss/index.xml"
+name = "Vox"
+category = "us"
+
+[[feeds]]
+url = "https://www.euronews.com/rss"
+name = "Euronews"
+category = "world"
+
+# ---------- Regional ----------
+[[feeds]]
+url = "https://www.cbc.ca/webfeed/rss/rss-topstories"
+name = "CBC"
+category = "canada"
+
+[[feeds]]
+url = "https://www.abc.net.au/news/feed/51120/rss.xml"
+name = "ABC Australia"
+category = "australia"
+
+[[feeds]]
+url = "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"
+name = "Times of India"
+category = "india"
+
+[[feeds]]
+url = "https://www.scmp.com/rss/91/feed"
+name = "South China Morning Post"
+category = "asia"
+
+[[feeds]]
+url = "https://www.japantimes.co.jp/feed/"
+name = "Japan Times"
+category = "asia"
+
+[[feeds]]
+url = "https://www.rnz.co.nz/rss/world.xml"
+name = "RNZ World"
+category = "world"
+
+[[feeds]]
+url = "https://www.irishtimes.com/arc/outboundfeeds/feed-irish-news/"
+name = "Irish Times"
+category = "europe"
+
+[[feeds]]
+url = "https://www.thehindu.com/news/international/feeder/default.rss"
+name = "The Hindu International"
+category = "india"
+
+# ---------- Business / finance ----------
+[[feeds]]
+url = "https://www.cnbc.com/id/100003114/device/rss/rss.html"
+name = "CNBC Top News"
+category = "business"
+
+[[feeds]]
+url = "https://feeds.content.dowjones.io/public/rss/mw_topstories"
+name = "MarketWatch"
+category = "business"
+
+[[feeds]]
+url = "https://www.investing.com/rss/news.rss"
+name = "Investing.com"
+category = "business"
+
+[[feeds]]
+url = "https://fortune.com/feed/"
+name = "Fortune"
+category = "business"
+
+# ---------- Technology ----------
+[[feeds]]
+url = "https://techcrunch.com/feed/"
+name = "TechCrunch"
+category = "technology"
+
+[[feeds]]
+url = "https://feeds.arstechnica.com/arstechnica/index"
+name = "Ars Technica"
+category = "technology"
+
+[[feeds]]
+url = "https://www.theverge.com/rss/index.xml"
+name = "The Verge"
+category = "technology"
+
+[[feeds]]
+url = "https://www.wired.com/feed/rss"
+name = "Wired"
+category = "technology"
+
+[[feeds]]
+url = "https://www.engadget.com/rss.xml"
+name = "Engadget"
+category = "technology"
+
+[[feeds]]
+url = "https://www.zdnet.com/news/rss.xml"
+name = "ZDNet"
+category = "technology"
+
+[[feeds]]
+url = "https://www.technologyreview.com/feed/"
+name = "MIT Technology Review"
+category = "technology"
+
+# ---------- Science / health ----------
+[[feeds]]
+url = "https://www.sciencedaily.com/rss/all.xml"
+name = "ScienceDaily"
+category = "science"
+
+[[feeds]]
+url = "https://www.nature.com/nature.rss"
+name = "Nature"
+category = "science"
+
+[[feeds]]
+url = "https://www.newscientist.com/feed/home/"
+name = "New Scientist"
+category = "science"
+
+[[feeds]]
+url = "https://www.space.com/feeds/all"
+name = "Space.com"
+category = "science"
+
+[[feeds]]
+url = "https://www.statnews.com/feed/"
+name = "STAT News"
+category = "health"
+
+[[feeds]]
+url = "https://theconversation.com/global/articles.atom"
+name = "The Conversation"
+category = "science"
+
+# ---------- Sport / culture ----------
+[[feeds]]
+url = "https://www.espn.com/espn/rss/news"
+name = "ESPN"
+category = "sport"
+
+[[feeds]]
+url = "https://www.skysports.com/rss/12040"
+name = "Sky Sports"
+category = "sport"
+
+[[feeds]]
+url = "https://variety.com/feed/"
+name = "Variety"
+category = "culture"
+
+[[feeds]]
+url = "https://www.rollingstone.com/feed/"
+name = "Rolling Stone"
+category = "culture"

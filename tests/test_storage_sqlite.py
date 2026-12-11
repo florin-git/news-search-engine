@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from newsengine.models import FetchStatus
-from newsengine.storage import ArticleRepository, SQLiteArticleStore
+from newsengine.models import FeedState, FetchStatus
+from newsengine.storage import ArticleRepository, CollectorStore, SQLiteArticleStore
 from newsengine.storage.sqlite import SCHEMA_VERSION
 from tests.factories import DEFAULT_TIME, make_article
 
@@ -168,3 +168,40 @@ def test_fts_follows_deletes(store: SQLiteArticleStore) -> None:
     with store.connection:
         store.connection.execute("DELETE FROM articles WHERE id = ?", (article_id,))
     assert fts_ids(store, "floods") == []
+
+
+# ---------- feed state ----------
+
+
+def test_feed_state_roundtrip_and_replace(store: SQLiteArticleStore) -> None:
+    assert store.get_feed_state("https://a.example.com/rss") is None
+
+    state = FeedState(url="https://a.example.com/rss", last_polled_at=NOW, etag='"v1"')
+    store.save_feed_state(state)
+    assert store.get_feed_state(state.url) == state
+
+    updated = FeedState(url=state.url, last_polled_at=NOW, error_count=2)
+    store.save_feed_state(updated)
+    assert store.get_feed_state(state.url) == updated
+
+
+def test_store_satisfies_the_collector_interface(store: SQLiteArticleStore) -> None:
+    collector_store: CollectorStore = store  # checked by mypy
+    assert collector_store.get_feed_state("x") is None
+
+
+def test_list_by_status_newest_first_with_limit(store: SQLiteArticleStore) -> None:
+    for hours in (1, 3, 2):
+        store.upsert(
+            make_article(
+                url=f"https://a.example.com/{hours}",
+                published_at=DEFAULT_TIME - timedelta(hours=hours),
+            )
+        )
+    store.upsert(make_article(url="https://a.example.com/ok", fetch_status=FetchStatus.OK))
+
+    pending = store.list_by_status(FetchStatus.PENDING, limit=2)
+    assert [a.url for a in pending] == ["https://a.example.com/1", "https://a.example.com/2"]
+    assert [a.url for a in store.list_by_status(FetchStatus.OK, limit=10)] == [
+        "https://a.example.com/ok"
+    ]

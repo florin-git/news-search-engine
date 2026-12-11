@@ -1,11 +1,17 @@
 """Builders for test objects. Override only the fields a test cares about."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from newsengine.models import Article
 
 DEFAULT_TIME = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def fixture_bytes(relative: str) -> bytes:
+    return (FIXTURES / relative).read_bytes()
 
 
 def make_article(**overrides: Any) -> Article:

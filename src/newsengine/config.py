@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
@@ -25,6 +26,17 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     db_filename: str = "news.db"
     log_level: LogLevel = "INFO"
+
+    # Collector
+    feeds_file: Path = Path("configs/feeds.toml")
+    user_agent: str = "newsengine/0.1 (news search crawler; respects robots.txt)"
+    robots_agent: str = "newsengine"
+    http_timeout_s: float = Field(default=15.0, gt=0)
+    per_host_delay_s: float = Field(default=1.0, ge=0)
+    poll_interval_min: float = Field(default=15.0, gt=0)
+    collector_workers: int = Field(default=8, ge=1, le=64)
+    max_pages_per_host: int = Field(default=50, ge=0)
+    min_body_chars: int = Field(default=200, ge=0)
 
     @property
     def db_path(self) -> Path:

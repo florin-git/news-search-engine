@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from typing import Protocol
 
-from newsengine.models import Article
+from newsengine.models import Article, FeedState, FetchStatus
 
 
 class ArticleRepository(Protocol):
@@ -36,3 +36,23 @@ class ArticleRepository(Protocol):
     def iter_articles(self, since: datetime | None = None) -> Iterator[Article]:
         """Yield articles, newest first. With `since`, only those published at or after it."""
         ...
+
+    def list_by_status(self, status: FetchStatus, limit: int) -> list[Article]:
+        """Up to `limit` articles with this fetch status, newest first."""
+        ...
+
+
+class FeedStateStore(Protocol):
+    """Per-feed poll state (for conditional GET and error tracking)."""
+
+    def get_feed_state(self, url: str) -> FeedState | None:
+        """Return the saved state of this feed, or None if never polled."""
+        ...
+
+    def save_feed_state(self, state: FeedState) -> None:
+        """Insert or replace the state of a feed."""
+        ...
+
+
+class CollectorStore(ArticleRepository, FeedStateStore, Protocol):
+    """Everything the collector needs from storage."""

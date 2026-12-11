@@ -55,3 +55,14 @@ class Article:
     def text(self) -> str:
         """Best available text: the extracted body, else the feed description."""
         return self.body or self.description
+
+
+@dataclass(frozen=True, slots=True)
+class FeedState:
+    """What we remember about a feed between polls."""
+
+    url: str
+    last_polled_at: datetime | None = None
+    etag: str | None = None
+    last_modified: str | None = None
+    error_count: int = 0  # consecutive failed polls; reset on success

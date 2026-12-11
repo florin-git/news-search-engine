@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Example World News</title>
+    <link>https://news.example.com/</link>
+    <language>en-GB</language>
+    <item>
+      <title>Floods hit the &lt;b&gt;northern&lt;/b&gt; coast</title>
+      <link>https://news.example.com/world/floods?utm_source=rss&amp;id=7</link>
+      <description><![CDATA[<p>Heavy rain caused floods.</p><p>Thousands moved to shelters.</p>]]></description>
+      <pubDate>Thu, 10 Dec 2026 11:20:41 GMT</pubDate>
+    </item>
+    <item>
+      <title>Central bank holds rates</title>
+      <link>https://news.example.com/business/rates</link>
+      <description>Short teaser.</description>
+      <content:encoded><![CDATA[<p>The central bank kept rates unchanged on Thursday, citing slowing inflation and a weaker labour market.</p>]]></content:encoded>
+      <pubDate>Thu, 10 Dec 2026 09:58:59 -0500</pubDate>
+    </item>
+    <item>
+      <title>Item without a date</title>
+      <link>https://news.example.com/world/undated</link>
+      <description>No pubDate here.</description>
+    </item>
+    <item>
+      <title>Item without a link is skipped</title>
+      <description>Nothing to point to.</description>
+    </item>
+  </channel>
+</rss>

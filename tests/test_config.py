@@ -30,5 +30,17 @@ def test_invalid_log_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings()
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("NEWSENGINE_COLLECTOR_WORKERS", "0"), ("NEWSENGINE_HTTP_TIMEOUT_S", "-1")],
+)
+def test_out_of_range_numbers_are_rejected(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_get_settings_is_cached() -> None:
     assert get_settings() is get_settings()
