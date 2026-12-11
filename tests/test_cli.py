@@ -21,6 +21,17 @@ def test_config_prints_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "db_path: somewhere/news.db" in result.stdout
 
 
+def test_init_db_then_stats() -> None:
+    result = runner.invoke(app, ["init-db"])
+    assert result.exit_code == 0
+    assert "Database ready: data/news.db" in result.stdout
+
+    result = runner.invoke(app, ["stats"])
+    assert result.exit_code == 0
+    assert "articles: 0" in result.stdout
+    assert "pending: 0" in result.stdout
+
+
 def test_no_arguments_shows_help() -> None:
     result = runner.invoke(app, [])
     assert "Usage" in result.output

@@ -1,0 +1,182 @@
+"""SQLite implementation of `ArticleRepository`, with an FTS5 full-text index."""
+
+import logging
+import sqlite3
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from importlib.resources import files
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+from newsengine.models import Article, FetchStatus, to_utc
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+MEMORY = ":memory:"
+
+# On a URL conflict, keep what we already know unless the new row brings something better:
+# - body / description / fetch_status: keep the old value if the new one is empty or pending
+#   (re-seeing an item in a feed must not erase a fetched body);
+# - published_at / indexed_at: first value wins (indexed_at measures ingestion lag).
+_UPSERT_SQL = """
+INSERT INTO articles (url, title, description, body, source, feed_url, language,
+                      fetch_status, published_at, indexed_at)
+VALUES (:url, :title, :description, :body, :source, :feed_url, :language,
+        :fetch_status, :published_at, :indexed_at)
+ON CONFLICT (url) DO UPDATE SET
+    title        = excluded.title,
+    source       = excluded.source,
+    feed_url     = COALESCE(excluded.feed_url, articles.feed_url),
+    language     = COALESCE(excluded.language, articles.language),
+    description  = CASE WHEN excluded.description != '' THEN excluded.description
+                        ELSE articles.description END,
+    body         = CASE WHEN excluded.body != '' THEN excluded.body ELSE articles.body END,
+    fetch_status = CASE WHEN excluded.fetch_status != 'pending' THEN excluded.fetch_status
+                        ELSE articles.fetch_status END
+RETURNING id
+"""
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _to_db(value: datetime) -> str:
+    """Serialize as fixed-width ISO 8601 in UTC, so string order equals time order."""
+    return to_utc(value).isoformat(timespec="seconds")
+
+
+def _from_db(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
+class SQLiteArticleStore:
+    """Article storage in a single SQLite file (or in memory for tests).
+
+    Use as a context manager, or call `close()` when done.
+    """
+
+    def __init__(self, path: Path | str, clock: Callable[[], datetime] = _utc_now) -> None:
+        self._path = str(path)
+        self._clock = clock
+        if self._path != MEMORY:
+            Path(self._path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self._path)
+        self._conn.row_factory = sqlite3.Row
+        self._configure()
+        self._init_schema()
+
+    # ---------- lifecycle ----------
+
+    def _configure(self) -> None:
+        # WAL lets readers (API) work while a writer (collector) is inserting.
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.execute("PRAGMA busy_timeout = 5000")
+
+    def _init_schema(self) -> None:
+        current = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if current > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"database schema v{current} is newer than this code (v{SCHEMA_VERSION})"
+            )
+        schema = files("newsengine.storage").joinpath("schema.sql").read_text()
+        self._conn.executescript(schema)
+        self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        logger.debug("schema v%d ready at %s", SCHEMA_VERSION, self._path)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """Raw connection, for components that query SQLite directly (e.g. the FTS retriever)."""
+        return self._conn
+
+    # ---------- ArticleRepository ----------
+
+    def upsert(self, article: Article) -> int:
+        params = {
+            "url": article.url,
+            "title": article.title,
+            "description": article.description,
+            "body": article.body,
+            "source": article.source,
+            "feed_url": article.feed_url,
+            "language": article.language,
+            "fetch_status": article.fetch_status.value,
+            "published_at": _to_db(article.published_at),
+            "indexed_at": _to_db(article.indexed_at or self._clock()),
+        }
+        with self._conn:
+            row = self._conn.execute(_UPSERT_SQL, params).fetchone()
+        return int(row["id"])
+
+    def get(self, article_id: int) -> Article | None:
+        row = self._conn.execute("SELECT * FROM articles WHERE id = ?", (article_id,)).fetchone()
+        return _row_to_article(row) if row else None
+
+    def get_by_url(self, url: str) -> Article | None:
+        row = self._conn.execute("SELECT * FROM articles WHERE url = ?", (url,)).fetchone()
+        return _row_to_article(row) if row else None
+
+    def exists(self, url: str) -> bool:
+        row = self._conn.execute("SELECT 1 FROM articles WHERE url = ?", (url,)).fetchone()
+        return row is not None
+
+    def count(self) -> int:
+        return int(self._conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0])
+
+    def iter_articles(self, since: datetime | None = None) -> Iterator[Article]:
+        if since is None:
+            cursor = self._conn.execute(
+                "SELECT * FROM articles ORDER BY published_at DESC, id DESC"
+            )
+        else:
+            cursor = self._conn.execute(
+                "SELECT * FROM articles WHERE published_at >= ? "
+                "ORDER BY published_at DESC, id DESC",
+                (_to_db(since),),
+            )
+        for row in cursor:
+            yield _row_to_article(row)
+
+    # ---------- extras (not part of the interface) ----------
+
+    def count_by_status(self) -> dict[FetchStatus, int]:
+        """Number of articles per fetch status (all statuses present, zero if none)."""
+        counts = {status: 0 for status in FetchStatus}
+        for row in self._conn.execute(
+            "SELECT fetch_status, COUNT(*) AS n FROM articles GROUP BY fetch_status"
+        ):
+            counts[FetchStatus(row["fetch_status"])] = int(row["n"])
+        return counts
+
+
+def _row_to_article(row: sqlite3.Row) -> Article:
+    return Article(
+        id=row["id"],
+        url=row["url"],
+        title=row["title"],
+        description=row["description"],
+        body=row["body"],
+        source=row["source"],
+        feed_url=row["feed_url"],
+        language=row["language"],
+        fetch_status=FetchStatus(row["fetch_status"]),
+        published_at=_from_db(row["published_at"]),
+        indexed_at=_from_db(row["indexed_at"]),
+    )

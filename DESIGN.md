@@ -18,7 +18,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 |---|---|
 | Project skeleton (uv, settings, CLI, lint/types/tests, CI) | **done** |
 | Collector (RSS poller + page fetch + extraction) | planned |
-| Storage (SQLite) | planned |
+| Storage (SQLite + FTS5 sync, repository interface) | **done** |
 | v0 search: BM25 + API | planned |
 | Dedupe / clustering | planned |
 | v1 dense retrieval + RRF fusion | planned |
@@ -80,7 +80,10 @@ query ─► retrieve (BM25 [+ dense]) ─► fuse (RRF) ─► rerank ─► fi
 - `feeds`: url, last_polled_at, etag, last_modified, error_count.
 - `embeddings`: article_id, vector (added in v1).
 - **Canonical URL:** strip tracking params, normalize scheme/host. Dedup key.
-- **Time:** always use `published_at` from the feed (not fetch or modified time). Store `indexed_at` to measure **ingestion lag**.
+- **Time:** always use `published_at` from the feed (not fetch or modified time). Store `indexed_at` to measure **ingestion lag**. All times stored as UTC ISO 8601; naive datetimes are rejected.
+- **Upsert rule:** one row per canonical URL. Re-seeing an item in a feed never erases a fetched body; first `published_at` and `indexed_at` win.
+- **FTS sync:** triggers keep `articles_fts` in sync. It indexes the body, or the feed description until the body is fetched, so new articles are searchable at once. Tokenizer: Porter stemming + unicode folding.
+- **Schema version** tracked with `PRAGMA user_version`; code refuses a newer database.
 
 ## 7. Ranking pipeline (built in layers)
 
