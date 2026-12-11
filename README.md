@@ -4,7 +4,7 @@ Search news articles collected from RSS feeds. Results are ranked articles, each
 
 Design choices, status and reasoning live in [DESIGN.md](DESIGN.md).
 
-> Status: early development. Ingestion, BM25 search and the evaluation harness work (see DESIGN.md, section 2).
+> Status: early development. Ingestion, BM25 search, the evaluation harness and the HTTP API work (see DESIGN.md, section 2).
 
 ## Requirements
 - [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you)
@@ -31,6 +31,14 @@ uv run newsengine search "interest rates inflation"          # top 10 with snipp
 uv run newsengine search "floods" -k 5 --json                # JSON output
 uv run newsengine search "election" --as-of 2026-12-10       # only articles up to that date
 ```
+
+## HTTP API
+```bash
+uv run newsengine serve                          # http://127.0.0.1:8000, docs at /docs
+curl "http://127.0.0.1:8000/search?q=interest+rates&k=5"
+curl "http://127.0.0.1:8000/health"              # article count, last indexed time
+```
+`/search` takes `q`, `k` (1-100) and an optional `as_of` time. It returns ranked articles (title, link, source, time, snippet, score) and per-stage timings. The API reads the database without blocking the collector, so both can run at once.
 
 ## Evaluating
 Evaluation runs on a frozen copy of the database, so numbers are reproducible while the collector keeps running.
@@ -65,6 +73,9 @@ Settings are read from environment variables prefixed with `NEWSENGINE_`, or fro
 | `NEWSENGINE_MAX_PAGES_PER_HOST` | `50` | Page fetches per host per poll |
 | `NEWSENGINE_TITLE_WEIGHT` | `3.0` | BM25 weight of the title vs the body |
 | `NEWSENGINE_SNIPPET_CHARS` | `400` | Maximum snippet length |
+| `NEWSENGINE_SYSTEM_FILE` | none | System config used by `search` and `serve` (e.g. `configs/systems/bm25.toml`) |
+| `NEWSENGINE_API_HOST` | `127.0.0.1` | API bind address |
+| `NEWSENGINE_API_PORT` | `8000` | API port |
 
 All settings are in `src/newsengine/config.py`.
 
@@ -74,6 +85,7 @@ src/newsengine/   core library (CLI and API are thin adapters over it)
   ingest/         feeds, URL canonicalization, polite HTTP, extraction, collector
   storage/        SQLite repository + FTS5 index
   search/         retrievers, ranking stages, snippets, Searcher pipeline
+  api/            HTTP API (FastAPI)
   evaluation/     datasets, synthetic queries, metrics, runs, compare, pooling
 configs/          feed list, system configs, hand-written eval queries
 tests/            unit tests (no network) + fixtures

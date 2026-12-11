@@ -64,6 +64,13 @@ def load_system(path: Path) -> SystemConfig:
     return SystemConfig(**data)
 
 
+def active_system(settings: Settings) -> SystemConfig:
+    """The system the CLI and API use: `system_file` if set, else the search settings."""
+    if settings.system_file is not None:
+        return load_system(settings.system_file)
+    return SystemConfig.from_settings(settings)
+
+
 def build_searcher(system: SystemConfig, store: SQLiteArticleStore) -> Searcher:
     retriever = FTS5Retriever(store.connection, title_weight=system.title_weight)
     return Searcher(
