@@ -26,18 +26,16 @@ def _truncate(text: str, max_chars: int) -> str:
     return cut.rstrip(" ,;:") + ELLIPSIS
 
 
-def _windows(sentences: list[str], max_chars: int) -> list[tuple[int, str]]:
-    """For each start sentence, the longest run of whole sentences within `max_chars`."""
+def _windows(sentences: list[str], max_chars: int) -> list[tuple[int, int]]:
+    """For each start sentence, the longest run [start, end) of whole sentences within
+    `max_chars` (always at least the start sentence)."""
     windows = []
     for start in range(len(sentences)):
-        parts = [sentences[start]]
-        length = len(sentences[start])
-        for sentence in sentences[start + 1 :]:
-            if length + 1 + len(sentence) > max_chars:
-                break
-            parts.append(sentence)
-            length += 1 + len(sentence)
-        windows.append((start, " ".join(parts)))
+        end, length = start + 1, len(sentences[start])
+        while end < len(sentences) and length + 1 + len(sentences[end]) <= max_chars:
+            length += 1 + len(sentences[end])
+            end += 1
+        windows.append((start, end))
     return windows
 
 
@@ -52,13 +50,16 @@ def best_snippet(text: str, query: str, max_chars: int = 400) -> str:
         return ""
     terms = {_stem(t) for t in query_terms(query)}
     sentences = _SENTENCE_END_RE.split(text)
+    # Tokenize each sentence once; windows reuse the per-sentence matches.
+    matches = [[s for s in map(_stem, tokenize(sentence)) if s in terms] for sentence in sentences]
 
-    best_start, best_text, best_key = 0, sentences[0], (0, 0)
-    for start, window in _windows(sentences, max_chars):
-        stems = [_stem(t) for t in tokenize(window)]
-        key = (len(terms.intersection(stems)), sum(s in terms for s in stems))
+    best_start, best_end, best_key = 0, 1, (0, 0)
+    for start, end in _windows(sentences, max_chars):
+        window = [m for sentence_matches in matches[start:end] for m in sentence_matches]
+        key = (len(set(window)), len(window))
         if key > best_key:
-            best_start, best_text, best_key = start, window, key
+            best_start, best_end, best_key = start, end, key
 
+    best_text = " ".join(sentences[best_start:best_end])
     snippet = _truncate(best_text, max_chars - (len(ELLIPSIS) + 1 if best_start else 0))
     return f"{ELLIPSIS} {snippet}" if best_start else snippet
