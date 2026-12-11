@@ -4,7 +4,7 @@ Search news articles collected from RSS feeds. Results are ranked articles, each
 
 Design choices, status and reasoning live in [DESIGN.md](DESIGN.md).
 
-> Status: early development. Ingestion and BM25 search work; evaluation comes next (see DESIGN.md, section 2).
+> Status: early development. Ingestion, BM25 search and the evaluation harness work (see DESIGN.md, section 2).
 
 ## Requirements
 - [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you)
@@ -32,6 +32,23 @@ uv run newsengine search "floods" -k 5 --json                # JSON output
 uv run newsengine search "election" --as-of 2026-12-10       # only articles up to that date
 ```
 
+## Evaluating
+Evaluation runs on a frozen copy of the database, so numbers are reproducible while the collector keeps running.
+```bash
+uv run newsengine snapshot                                    # -> data/snapshots/news-<time>.db
+uv run newsengine eval generate --db data/snapshots/X.db      # synthetic known-item queries -> data/eval/
+make eval DB=data/snapshots/X.db DATASET=data/eval/Y.json     # run every system, print a table
+uv run newsengine eval compare data/runs/A.json data/runs/B.json --kind known_item_body
+```
+A system is a TOML file in `configs/systems/`; the first one is the baseline and the table shows deltas against it. Each run writes `data/runs/<id>.json` with the config, snapshot fingerprint, metrics and per-query rankings.
+
+Hand-graded queries: write a dataset with only query ids and texts (see `configs/eval/hand-queries.json`), then
+```bash
+uv run newsengine eval pool --db data/snapshots/X.db --dataset data/eval/hand.json \
+  --system configs/systems/bm25.toml --system configs/systems/bm25-title1.toml
+```
+fills in the top results of every system with `"grade": null`. Set each grade (0 not relevant, 1 related, 2 relevant, 3 best answer) and run `make eval` on it.
+
 Network tests are skipped by default. Run them with `uv run pytest -m integration`.
 
 ## Configuration
@@ -57,7 +74,8 @@ src/newsengine/   core library (CLI and API are thin adapters over it)
   ingest/         feeds, URL canonicalization, polite HTTP, extraction, collector
   storage/        SQLite repository + FTS5 index
   search/         retrievers, ranking stages, snippets, Searcher pipeline
-configs/          feed list
+  evaluation/     datasets, synthetic queries, metrics, runs, compare, pooling
+configs/          feed list, system configs, hand-written eval queries
 tests/            unit tests (no network) + fixtures
 DESIGN.md         design decisions and status
 ```

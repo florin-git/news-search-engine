@@ -2,21 +2,24 @@
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from newsengine import __version__
 from newsengine.config import get_settings
+from newsengine.eval_cli import eval_app
 from newsengine.ingest.collector import run_periodically
 from newsengine.ingest.factory import build_collector, build_http_client
 from newsengine.ingest.feeds import load_feed_sources
 from newsengine.log import configure_logging
 from newsengine.search import Query, SearchResponse
-from newsengine.search.factory import build_searcher
+from newsengine.search.factory import SystemConfig, build_searcher
 from newsengine.storage import SQLiteArticleStore
 
 app = typer.Typer(help="News search engine.", no_args_is_help=True)
+app.add_typer(eval_app, name="eval")
 
 
 @app.callback()
@@ -77,6 +80,22 @@ def collect(
 
 
 @app.command()
+def snapshot(
+    output: Annotated[Path | None, typer.Option(help="Snapshot file to create.")] = None,
+) -> None:
+    """Freeze a consistent copy of the database for evaluation (safe while collecting)."""
+    settings = get_settings()
+    path = output or settings.data_dir / "snapshots" / f"news-{datetime.now(UTC):%Y%m%d-%H%M}.db"
+    with SQLiteArticleStore(settings.db_path) as store:
+        store.backup(path)
+    with SQLiteArticleStore(path, read_only=True) as copy:
+        info = copy.info()
+    typer.echo(f"snapshot: {path}")
+    for key, value in info.items():
+        typer.echo(f"  {key}: {value}")
+
+
+@app.command()
 def stats() -> None:
     """Print how many articles are stored, per fetch status."""
     with SQLiteArticleStore(get_settings().db_path) as store:
@@ -121,7 +140,7 @@ def search(
     """Search the stored articles."""
     settings = get_settings()
     with SQLiteArticleStore(settings.db_path) as store:
-        response = build_searcher(settings, store).search(
+        response = build_searcher(SystemConfig.from_settings(settings), store).search(
             Query(text=query, k=k, as_of=_parse_as_of(as_of))
         )
     if as_json:

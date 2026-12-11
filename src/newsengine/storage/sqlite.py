@@ -1,5 +1,6 @@
 """SQLite implementation of `ArticleRepository`, with an FTS5 full-text index."""
 
+import hashlib
 import logging
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
@@ -54,11 +55,25 @@ class SQLiteArticleStore:
     """Article storage in a single SQLite file (or in memory for tests).
 
     Use as a context manager, or call `close()` when done.
+    `read_only=True` opens an existing file without changing it (used for snapshots).
     """
 
-    def __init__(self, path: Path | str, clock: Callable[[], datetime] = _utc_now) -> None:
+    def __init__(
+        self,
+        path: Path | str,
+        clock: Callable[[], datetime] = _utc_now,
+        *,
+        read_only: bool = False,
+    ) -> None:
         self._path = str(path)
         self._clock = clock
+        if read_only:
+            if not Path(self._path).is_file():
+                raise FileNotFoundError(self._path)
+            self._conn = sqlite3.connect(f"file:{self._path}?mode=ro", uri=True)
+            self._conn.row_factory = sqlite3.Row
+            self._check_version()
+            return
         if self._path != MEMORY:
             Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self._path)
@@ -74,12 +89,15 @@ class SQLiteArticleStore:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA busy_timeout = 5000")
 
-    def _init_schema(self) -> None:
+    def _check_version(self) -> None:
         current = self._conn.execute("PRAGMA user_version").fetchone()[0]
         if current > SCHEMA_VERSION:
             raise RuntimeError(
                 f"database schema v{current} is newer than this code (v{SCHEMA_VERSION})"
             )
+
+    def _init_schema(self) -> None:
+        self._check_version()
         schema = files("newsengine.storage").joinpath("schema.sql").read_text()
         self._conn.executescript(schema)
         self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -194,6 +212,50 @@ class SQLiteArticleStore:
             )
 
     # ---------- extras (not part of the interface) ----------
+
+    def backup(self, target: Path | str) -> None:
+        """Write a consistent copy of the database to `target` (safe while others write).
+
+        The copy uses a rollback journal instead of WAL, so it can be opened read-only.
+        """
+        target_path = Path(target)
+        if target_path.exists():
+            raise FileExistsError(target_path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(target_path) as copy:
+            self._conn.backup(copy)
+            copy.execute("PRAGMA journal_mode = DELETE")
+        copy.close()
+
+    def fingerprint(self) -> str:
+        """Short hash of the content that search depends on (ids, URLs, times, texts).
+
+        Two databases with the same fingerprint give the same search results, so runs
+        record it to show which data they were measured on.
+        """
+        digest = hashlib.sha256()
+        rows = self._conn.execute(
+            "SELECT id, url, published_at, fetch_status, length(title), length(body), "
+            "length(description) FROM articles ORDER BY id"
+        )
+        for row in rows:
+            digest.update("|".join(str(v) for v in tuple(row)).encode())
+            digest.update(b"\n")
+        return digest.hexdigest()[:12]
+
+    def info(self) -> dict[str, object]:
+        """Summary used in run files: size, time range, fingerprint."""
+        row = self._conn.execute(
+            "SELECT COUNT(*), MIN(published_at), MAX(published_at), MAX(indexed_at) FROM articles"
+        ).fetchone()
+        return {
+            "articles": row[0],
+            "with_body": self.count_by_status()[FetchStatus.OK],
+            "first_published_at": row[1],
+            "last_published_at": row[2],
+            "last_indexed_at": row[3],
+            "fingerprint": self.fingerprint(),
+        }
 
     def count_by_status(self) -> dict[FetchStatus, int]:
         """Number of articles per fetch status (all statuses present, zero if none)."""

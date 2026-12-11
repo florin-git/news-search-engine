@@ -1,0 +1,4 @@
+# Ablation: title and body weighted equally.
+name = "bm25-title1"
+retriever = "bm25"
+title_weight = 1.0

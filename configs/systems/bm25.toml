@@ -1,0 +1,4 @@
+# Baseline: BM25 over title + body, title weighted 3x, no ranking stages.
+name = "bm25"
+retriever = "bm25"
+title_weight = 3.0
