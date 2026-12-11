@@ -40,17 +40,18 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | D8 | Ranking signals | **Freshness decay, source prior, near-dup clustering** | Signals "beyond relevance" are where news ranking differs from generic search. | Learned LTR: not enough labels. |
 | D9 | Evaluation | **Two label sets, no LLM judge** (see section 8) | No labels exist and no LLM API. | LLM judge: unavailable. Cross-encoder as judge: circular. |
 | D10 | "Latest news" queries | **Deferred** | Needs the base pipeline first. | Planned approach in section 10. |
+| D11 | Python and packaging | **Python 3.12 + uv** | Latest numpy/scipy/scikit-learn need 3.12+. torch, onnxruntime, faiss-cpu, trafilatura, sentence-transformers, fastapi all support it. uv gives a fast, locked, reproducible env. | 3.11: works but pins older numpy/scipy. 3.13/3.14: supported by most, but no gain here. |
 
 ## 4. Stack
 
 | Layer | Choice | Note |
 |---|---|---|
-| Language / env | **Python 3.11**, `uv` or venv | Fresh isolated environment, pinned dependencies. |
+| Language / env | **Python 3.12**, managed with **uv** (`uv.lock` committed) | Wide wheel support for all planned libraries. torch installed CPU-only. See D11. |
 | Collector | `httpx`, `feedparser`, `trafilatura`, `urllib.robotparser` | Conditional GET (ETag/Last-Modified), per-host rate limit, robots.txt. |
 | Scheduling | Simple loop / cron | A few hours of polling every 10-15 min. No Airflow. |
 | Storage | **SQLite** (WAL mode) | One file, zero ops, easy to snapshot. |
 | Lexical search | **SQLite FTS5** (`bm25()`, column weights: title > body) | No extra service. Hidden behind a `Retriever` interface so we can swap in Tantivy/bm25s/Vespa. |
-| Dense | `sentence-transformers`, **bge-small-en-v1.5** (384-d) | CPU friendly. At this size, brute-force numpy search is enough. `hnswlib` if it grows. |
+| Dense | `sentence-transformers`, **bge-small-en-v1.5** (384-d) | CPU friendly. At this size, brute-force numpy search is enough. `faiss-cpu` (prebuilt wheels) if it grows. |
 | Reranker | Cross-encoder **MiniLM** (ms-marco), ONNX/int8 as stretch | Top-30 only. |
 | Dedupe | MinHash on title + lead (`datasketch`) | Gives `cluster_id`. |
 | API | **FastAPI** + uvicorn | Returns per-stage timings. |
@@ -142,3 +143,4 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 | 2026-12-10 | Fetch full text, return snippet + link (D3, D4) |
 | 2026-12-10 | Small index, a few hours of polling (D5) |
 | 2026-12-10 | "Latest" queries deferred (D10) |
+| 2026-12-11 | Python 3.12 + uv, CPU-only torch, no hnswlib (D11) |
