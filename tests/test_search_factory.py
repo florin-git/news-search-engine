@@ -3,7 +3,9 @@ from pathlib import Path
 import pytest
 
 from newsengine.config import Settings
-from newsengine.search.factory import SystemConfig, active_system, load_system
+from newsengine.search import Query
+from newsengine.search.factory import SystemConfig, active_system, build_searcher, load_system
+from newsengine.storage import SQLiteArticleStore
 
 SYSTEMS_DIR = Path(__file__).parents[1] / "configs" / "systems"
 
@@ -46,3 +48,16 @@ def test_active_system_prefers_the_system_file(monkeypatch: pytest.MonkeyPatch) 
     assert active_system(Settings()).name == "default"
     monkeypatch.setenv("NEWSENGINE_SYSTEM_FILE", str(SYSTEMS_DIR / "bm25-title1.toml"))
     assert active_system(Settings()).title_weight == 1.0
+
+
+def test_dedupe_stage_needs_a_stories_table(tmp_path: Path) -> None:
+    path = tmp_path / "news.db"
+    with SQLiteArticleStore(path) as store:
+        searcher = build_searcher(SystemConfig(name="d", stages=("dedupe",)), store)
+        assert searcher.search(Query("anything")).timings_ms.keys() >= {"dedupe"}
+        store.connection.execute("DROP TABLE stories")
+    with (
+        SQLiteArticleStore(path, read_only=True) as old,
+        pytest.raises(ValueError, match="no stories table"),
+    ):
+        build_searcher(SystemConfig(name="d", stages=("dedupe",)), old)

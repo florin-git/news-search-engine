@@ -1,7 +1,7 @@
 # DESIGN: News Search Engine
 
 Living document: design choices, reasons, and status. Update it when a decision changes (see the Decision log at the end).
-Last updated: 2026-12-11 · Status: ingestion, BM25 search, evaluation harness and HTTP API work; dedupe next (see section 2).
+Last updated: 2026-12-11 · Status: ingestion, BM25 search, evaluation, HTTP API and story dedupe work; freshness next (see section 2).
 
 ---
 
@@ -21,7 +21,8 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | Storage (SQLite + FTS5 sync, repository interface) | **done** |
 | v0 search: BM25 pipeline, snippets, CLI | **done** |
 | HTTP API (FastAPI): `/search`, `/health`, `newsengine serve` | **done** |
-| Dedupe / clustering | planned |
+| Story clustering + `dedupe` stage | **done** |
+| Freshness stage (time-aware ranking) | planned (next) |
 | v1 dense retrieval + RRF fusion | planned |
 | v2 cross-encoder rerank | planned |
 | Evaluation harness: snapshots, synthetic set, runs, compare, pooling | **done** |
@@ -48,6 +49,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | D13 | Collector concurrency | **Thread pool for network, one worker per host for pages, all DB writes on one thread** | Parallel across hosts, never parallel on one host; no SQLite write contention; simple to reason about. | asyncio: faster at large scale, more complex. A queue + separate fetcher workers: the scaling path (section 13). |
 | D14 | Evaluation harness | **Frozen SQLite snapshot + JSON datasets + one JSON file per run + Markdown compare table** | Plain files are diffable and easy to read; the same `Searcher` as the API is evaluated; fingerprints of data and dataset make runs comparable or flag them. | MLflow / W&B: a server or account for a few runs. pandas: not needed for a table of means. `ranx`/`pytrec_eval`: fine, but the metrics are ~50 lines and tested. |
 | D15 | API | **FastAPI, sync endpoints, one read-only SQLite connection per request**; typed response models; no auth/CORS yet | FastAPI gives validation and OpenAPI docs for a future UI. SQLite connections are bound to one thread and opening one costs well under 1 ms, so per request is simplest and safe; WAL keeps reads from blocking the collector. | A shared connection with a lock: serializes requests. Async endpoints: SQLite calls would block the event loop. A connection pool: not needed at this load. |
+| D16 | Story clustering | **TF-IDF cosine on title (×2) + lead, greedy in time order: join the story of the most similar earlier article if cosine ≥ 0.5 and within 72 h. Full rebuild after each poll into a separate `stories` table. `dedupe` stage keeps the best-ranked article per story** | No labels or models needed, ~1 s for 2.5k articles, deterministic. Threshold chosen by reading pairs at each similarity band: ≥ 0.5 is almost always the same event; 0.4-0.5 mixes in same-topic stories. Precision first: a wrong merge hides a relevant article. | MinHash: finds near-identical text only, misses the same event rewritten by another outlet. Embeddings: better recall on paraphrased headlines; reuse them once dense retrieval exists. Batch clustering (HDBSCAN, agglomerative): no natural incremental form, harder to explain. |
 
 ## 4. Stack
 
@@ -60,7 +62,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | Lexical search | **SQLite FTS5** (`bm25()`, column weights: title > body) | No extra service. Hidden behind a `Retriever` interface so we can swap in Tantivy/bm25s/Vespa. |
 | Dense | `sentence-transformers`, **bge-small-en-v1.5** (384-d) | CPU friendly. At this size, brute-force numpy search is enough. `faiss-cpu` (prebuilt wheels) if it grows. |
 | Reranker | Cross-encoder **MiniLM** (ms-marco), ONNX/int8 as stretch | Top-30 only. |
-| Dedupe | MinHash on title + lead (`datasketch`) | Gives `cluster_id`. |
+| Dedupe | Own TF-IDF + inverted index (pure Python) | Gives a story id per article. See D16. |
 | API | **FastAPI** + uvicorn | Returns per-stage timings. Docs at `/docs`. See D15. |
 | Eval / tests | `pytest`; own metrics module, JSON datasets and run files | `newsengine eval ...` and `make eval` reproduce all numbers. See D14. |
 | Packaging | `Makefile`, optional Dockerfile | Docker is cut first if time is short. |
@@ -89,7 +91,8 @@ query ─► retrieve (BM25 [+ dense]) ─► fuse (RRF) ─► rerank ─► fi
 Feed failures are counted per feed (`error_count`) and never stop the poll. `newsengine collect` loops every 15 min; `--once` runs a single poll.
 
 ## 6. Data model (SQLite)
-- `articles`: id, canonical_url (unique), title, body, description, source (domain), published_at, indexed_at, fetch_status (ok / blocked / failed), cluster_id, language.
+- `articles`: id, canonical_url (unique), title, body, description, source (domain), published_at, indexed_at, fetch_status (ok / blocked / failed), language.
+- `stories`: article_id → story_id (id of the story's first article). Derived from `articles`, rebuilt after each poll (`newsengine stories`).
 - `articles_fts`: FTS5 over title + body.
 - `feeds`: url, last_polled_at, etag, last_modified, error_count.
 - `embeddings`: article_id, vector (added in v1).
@@ -97,7 +100,7 @@ Feed failures are counted per feed (`error_count`) and never stop the poll. `new
 - **Time:** always use `published_at` from the feed (not fetch or modified time). Store `indexed_at` to measure **ingestion lag**. All times stored as UTC ISO 8601; naive datetimes are rejected.
 - **Upsert rule:** one row per canonical URL. Re-seeing an item in a feed never erases a fetched body; first `published_at` and `indexed_at` win.
 - **FTS sync:** triggers keep `articles_fts` in sync. It indexes the body, or the feed description until the body is fetched, so new articles are searchable at once. Tokenizer: Porter stemming + unicode folding.
-- **Schema version** tracked with `PRAGMA user_version`; code refuses a newer database.
+- **Schema version** tracked with `PRAGMA user_version`; code refuses a newer database. v2 added `stories`; changes so far only add tables, so an older file upgrades when opened for writing. Old read-only snapshots have no stories: story metrics are then empty and the `dedupe` stage refuses to run.
 
 ## 7. Ranking pipeline (built in layers)
 
@@ -107,8 +110,9 @@ Feed failures are counted per feed (`error_count`) and never stop the poll. `new
 | v1 | Near-dup clustering, freshness decay, dense retrieval + RRF | Each measured in the ablation table |
 | v2 | Cross-encoder rerank on top-30, final score blend | Weights tuned on dev queries, reported on held-out |
 
-- **Pipeline (`Searcher`):** retrieve (top 100) → ranking stages (none in v0) → keep top k → hydrate articles → snippets. Every stage is timed. CLI, API and evaluation share it.
+- **Pipeline (`Searcher`):** retrieve (top 100) → ranking stages (listed in the system file, e.g. `dedupe`) → keep top k → hydrate articles → snippets. Every stage is timed. CLI, API and evaluation share it.
 - **Query parsing:** lowercase word tokens, stopwords dropped (unless the query is only stopwords), each term double-quoted and OR-ed. Quoting makes user input unable to inject FTS5 syntax; BM25 ranks docs matching more and rarer terms higher. Title weight 3× body.
+- **Stories and `dedupe`:** see D16. The stage walks candidates in rank order and keeps the first per story; scores are unchanged. Kept results carry `story_dups` (duplicates collapsed among the candidates) and `story_size` (articles in the story: how widely it is covered, a future importance signal). A UI can show "+N more outlets".
 - **`as_of`:** hides articles published after a given time, for reproducible evaluation on a moving index.
 - **Snippet:** at query time, split the text into sentences, take windows of whole sentences up to 400 chars, pick the window covering the most distinct query terms (light stemming); ties go to the earlier window; no match → the lead. Highlighting is left to the client. No chunk index in v0.
 - **Chunking:** v0 indexes whole articles (news is short). Dense embeds title + first ~256 tokens. Real passage chunks (~200 tokens, title-prefixed) only if dense results show a need. Chunk scores would aggregate to article by max.
@@ -129,7 +133,7 @@ No labels exist, so build two sets and compare them:
 - each judgment and each ranked result keeps the article's `published_at`;
 - `age_h@10` = median age of the top 10 at `as_of`, in hours. Today it is only reported; a freshness stage will be judged on it.
 
-**Metrics:** nDCG@10 (exponential gain), Recall@10, Recall@50, MRR, judged@10, age_h@10, latency p50/p95 (5 warm-up queries first). Per query kind and overall. Queries without any relevant judgment are skipped and counted.
+**Metrics:** nDCG@10 (exponential gain), Recall@10, Recall@50, MRR, judged@10, age_h@10, and two story-level ones (need a snapshot with stories): `mrr_story` (a result counts if its story holds a relevant judged article: fair to `dedupe`, which may show another outlet's copy of the target) and `dup@10` (share of the top 10 repeating a story already shown); latency p50/p95 (5 warm-up queries first). Per query kind and overall. Queries without any relevant judgment are skipped and counted.
 
 **Reproducibility:**
 - `newsengine snapshot` copies the live DB with the SQLite backup API (consistent while the collector writes). Evaluation opens it read-only.
@@ -181,7 +185,17 @@ Plan, not built yet:
   - Most misses are the same story from another outlet ranked above the target: a dedupe problem, not a relevance one.
   - Fixes found by the trial run: the generator now skips articles dated after `as_of` (CBS publishes date-only times, some in the future), and drops one-letter leftovers of contractions ("I'd" → "d").
 - API on the live DB (32 hand queries × 3, warm, 10 results with snippets): pipeline p50 8 ms / p95 17 ms, HTTP p50 11 ms / p95 20 ms. Snippets were the largest cost (p95 23 ms): each sentence is now tokenized once instead of once per window, 2× faster with identical output (checked on 320 snippets).
-- Known issues: the same story from several outlets fills the top results (planned: near-dup clustering); DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet (fix together with a URL migration, to avoid duplicate rows).
+- **Stories** on 2,480 articles: 2,175 stories, 164 with several articles (469 articles), largest 20 (Eisenkot replacing Netanyahu, 20 outlets). Others: Punch the monkey's death (11), Fury v Joshua (10, incl. two URLs of one live blog), Wired coupon pages (9). Rebuild: 0.9 s.
+- **Dedupe evaluation** (snapshot `7b4c51864307`, 597 known-item queries):
+
+  | system | nDCG@10 | Recall@10 | MRR | MRR story | dup@10 | p50 / p95 ms |
+  |---|---|---|---|---|---|---|
+  | bm25 | 0.983 | 0.998 | 0.978 | 0.984 | 0.08 | 3.6 / 6.3 |
+  | bm25-dedupe | 0.978 | 0.988 | 0.974 | 0.984 (+0.000) | 0.00 | 4.0 / 6.9 |
+
+  - Duplicates leave the top 10 (8% → 0%) and no story is lost (MRR story unchanged). The strict metrics drop by about 1 point only because the target is sometimes collapsed into another outlet's copy: expected, and why `mrr_story` exists.
+  - Limit: lexical similarity merges clear duplicates but misses paraphrases. For "celebrity passports exposed in data breach", 5 of the top 6 still report the same leak with different words. Embeddings should raise clustering recall: a reason to add the dense model even before labels exist.
+- Known issues: DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet. Harmless today (each DW article has one URL); fix together with a URL migration, to avoid duplicate rows.
 
 ## 12. Left out on purpose
 Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning, multilingual support, user personalization, Kubernetes/Terraform.
@@ -189,6 +203,7 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 ## 13. Scaling path
 - **Ingestion:** more feeds, push/sitemaps instead of polling, a queue between fetchers and indexers, ingestion-lag alerts.
 - **Storage / serving:** SQLite → a search engine (e.g. Vespa) with BM25 + ANN, sharded by time.
+- **Stories:** incremental assignment (keep document frequencies and recent vectors, assign only new articles), embeddings + ANN for candidates; full rebuilds only offline.
 - **Ranking:** learned sparse retrieval, reranker distillation and quantization, learning-to-rank once click or label data exists.
 - **Quality:** eval in CI to catch regressions, larger label sets, per-query-type metrics.
 
@@ -213,3 +228,4 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 | 2026-12-11 | Collector: thread pool, one worker per host, single-thread DB writes (D13) |
 | 2026-12-11 | Evaluation harness: frozen snapshots, JSON datasets and run files, Markdown compare; hand grades 0-3 (D14) |
 | 2026-12-11 | HTTP API: FastAPI, one read-only connection per request (D15) |
+| 2026-12-11 | Story clustering (TF-IDF, threshold 0.5, 72 h) and `dedupe` stage; story-level metrics (D16) |

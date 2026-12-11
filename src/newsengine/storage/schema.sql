@@ -1,4 +1,5 @@
--- Schema version 1. Bump PRAGMA user_version when this file changes incompatibly.
+-- Schema version 2 (v2 added `stories`). Bump SCHEMA_VERSION in sqlite.py on every change.
+-- Changes so far are additive (CREATE ... IF NOT EXISTS), so older files upgrade on open.
 
 CREATE TABLE IF NOT EXISTS articles (
     id            INTEGER PRIMARY KEY,
@@ -57,3 +58,12 @@ CREATE TRIGGER IF NOT EXISTS articles_au AFTER UPDATE ON articles BEGIN
     INSERT INTO articles_fts (rowid, title, body)
     VALUES (new.id, new.title, CASE WHEN new.body != '' THEN new.body ELSE new.description END);
 END;
+
+-- Story clusters: which articles report the same event. Derived data, rebuilt from
+-- `articles` by `newsengine stories` (and after each collector poll).
+CREATE TABLE IF NOT EXISTS stories (
+    article_id  INTEGER PRIMARY KEY REFERENCES articles (id) ON DELETE CASCADE,
+    story_id    INTEGER NOT NULL      -- id of the story's first article
+);
+
+CREATE INDEX IF NOT EXISTS idx_stories_story_id ON stories (story_id);

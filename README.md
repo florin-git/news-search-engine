@@ -4,7 +4,7 @@ Search news articles collected from RSS feeds. Results are ranked articles, each
 
 Design choices, status and reasoning live in [DESIGN.md](DESIGN.md).
 
-> Status: early development. Ingestion, BM25 search, the evaluation harness and the HTTP API work (see DESIGN.md, section 2).
+> Status: early development. Ingestion, BM25 search, story dedupe, the evaluation harness and the HTTP API work (see DESIGN.md, section 2).
 
 ## Requirements
 - [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you)
@@ -22,6 +22,7 @@ make check             # lint + type check + tests
 uv run newsengine collect --once   # one poll over configs/feeds.toml
 uv run newsengine collect          # poll every 15 minutes until Ctrl-C
 uv run newsengine stats            # articles stored, per fetch status
+uv run newsengine stories          # group articles into stories (also runs after each poll)
 ```
 The collector respects robots.txt, waits at least 1 s between requests to the same host, and uses conditional GET for feeds. Edit `configs/feeds.toml` to change sources.
 
@@ -30,6 +31,7 @@ The collector respects robots.txt, waits at least 1 s between requests to the sa
 uv run newsengine search "interest rates inflation"          # top 10 with snippets
 uv run newsengine search "floods" -k 5 --json                # JSON output
 uv run newsengine search "election" --as-of 2026-12-10       # only articles up to that date
+uv run newsengine search "election" --system configs/systems/bm25-dedupe.toml  # one result per story
 ```
 
 ## HTTP API
@@ -73,6 +75,8 @@ Settings are read from environment variables prefixed with `NEWSENGINE_`, or fro
 | `NEWSENGINE_MAX_PAGES_PER_HOST` | `50` | Page fetches per host per poll |
 | `NEWSENGINE_TITLE_WEIGHT` | `3.0` | BM25 weight of the title vs the body |
 | `NEWSENGINE_SNIPPET_CHARS` | `400` | Maximum snippet length |
+| `NEWSENGINE_STORY_THRESHOLD` | `0.5` | Minimum similarity for two articles to be the same story |
+| `NEWSENGINE_STORY_WINDOW_H` | `72` | Maximum hours between articles of one story |
 | `NEWSENGINE_SYSTEM_FILE` | none | System config used by `search` and `serve` (e.g. `configs/systems/bm25.toml`) |
 | `NEWSENGINE_API_HOST` | `127.0.0.1` | API bind address |
 | `NEWSENGINE_API_PORT` | `8000` | API port |
@@ -84,7 +88,8 @@ All settings are in `src/newsengine/config.py`.
 src/newsengine/   core library (CLI and API are thin adapters over it)
   ingest/         feeds, URL canonicalization, polite HTTP, extraction, collector
   storage/        SQLite repository + FTS5 index
-  search/         retrievers, ranking stages, snippets, Searcher pipeline
+  search/         retrievers, ranking stages (dedupe), snippets, Searcher pipeline
+  indexing/       derived indexes: story clusters
   api/            HTTP API (FastAPI)
   evaluation/     datasets, synthetic queries, metrics, runs, compare, pooling
 configs/          feed list, system configs, hand-written eval queries

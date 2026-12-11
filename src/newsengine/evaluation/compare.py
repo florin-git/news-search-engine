@@ -6,8 +6,8 @@ from collections.abc import Sequence
 from newsengine.evaluation import metrics as m
 from newsengine.evaluation.runner import RunResult
 
-QUALITY = ("ndcg@10", "recall@10", "recall@50", "mrr")
-OTHER = ("judged@10", "age_h@10")
+QUALITY = ("ndcg@10", "recall@10", "recall@50", "mrr", "mrr_story")
+OTHER = ("judged@10", "dup@10", "age_h@10")
 
 
 def _cell(value: float, baseline: float | None, digits: int = 3) -> str:

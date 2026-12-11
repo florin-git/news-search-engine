@@ -60,3 +60,19 @@ class FeedStateStore(Protocol):
 
 class CollectorStore(ArticleRepository, FeedStateStore, Protocol):
     """Everything the collector needs from storage."""
+
+
+class StoryStore(Protocol):
+    """Story clusters: which articles report the same event (derived data)."""
+
+    def replace_stories(self, stories: dict[int, int]) -> None:
+        """Replace all assignments (article id -> story id)."""
+        ...
+
+    def stories_of(self, article_ids: Sequence[int]) -> dict[int, int]:
+        """Story id per article; an unassigned article is its own story."""
+        ...
+
+    def story_sizes(self, story_ids: Sequence[int]) -> dict[int, int]:
+        """Number of articles per story."""
+        ...

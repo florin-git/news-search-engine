@@ -26,3 +26,14 @@ def query_terms(text: str) -> list[str]:
     tokens = list(dict.fromkeys(tokenize(text)))
     content = [t for t in tokens if t not in STOPWORDS]
     return content or tokens
+
+
+_SUFFIXES = ("ing", "ed", "es", "s")
+
+
+def light_stem(token: str) -> str:
+    """Very light stemming so "floods" matches "flood" and "rising" matches "ris"."""
+    for suffix in _SUFFIXES:
+        if token.endswith(suffix) and len(token) - len(suffix) >= 3:
+            return token[: -len(suffix)]
+    return token

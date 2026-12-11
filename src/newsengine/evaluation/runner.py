@@ -20,7 +20,19 @@ from newsengine.search import Query, Searcher
 
 DEPTH = 100  # results retrieved per query (enough for recall@50 and MRR)
 WARMUP_QUERIES = 5  # run first, not timed (cold caches would inflate latency)
-METRIC_NAMES = ("ndcg@10", "recall@10", "recall@50", "mrr", "judged@10", "age_h@10")
+METRIC_NAMES = (
+    "ndcg@10",
+    "recall@10",
+    "recall@50",
+    "mrr",
+    "mrr_story",
+    "judged@10",
+    "dup@10",
+    "age_h@10",
+)
+
+# url -> story id, for the urls found in the database (see SQLiteArticleStore.stories_by_url)
+StoryLookup = Callable[[Sequence[str]], dict[str, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +42,7 @@ class RankedDoc:
     published_at: str
     score: float
     grade: int | None  # None = not judged
+    story_id: int | None = None  # None = stories not available
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,9 +120,23 @@ def _age_hours(as_of: datetime | None, published: Sequence[datetime]) -> float:
     return m.percentile([(as_of - p).total_seconds() / 3600 for p in published], 50)
 
 
-def _query_metrics(query: EvalQuery, grades: list[int | None], ages: float) -> dict[str, float]:
+def _query_metrics(
+    query: EvalQuery,
+    grades: list[int | None],
+    ages: float,
+    story_ids: list[int] | None,
+    relevant_stories: set[int],
+) -> dict[str, float]:
     ranked = [g or 0 for g in grades]
     judged = list(query.grades.values())
+    story_metrics = {"mrr_story": math.nan, "dup@10": math.nan}
+    if story_ids is not None:
+        # Story level: a result counts if its story holds a relevant judged article.
+        in_relevant = [int(s in relevant_stories) for s in story_ids]
+        story_metrics = {
+            "mrr_story": m.reciprocal_rank(in_relevant),
+            "dup@10": m.duplicate_rate_at_k(story_ids, 10),
+        }
     return {
         "ndcg@10": m.ndcg_at_k(ranked, judged, 10),
         "recall@10": m.recall_at_k(ranked, query.n_relevant, 10),
@@ -117,7 +144,21 @@ def _query_metrics(query: EvalQuery, grades: list[int | None], ages: float) -> d
         "mrr": m.reciprocal_rank(ranked),
         "judged@10": m.judged_at_k([g is not None for g in grades], 10),
         "age_h@10": ages,
+        **story_metrics,
     }
+
+
+def _story_ids(
+    stories: StoryLookup | None, query: EvalQuery, urls: list[str]
+) -> tuple[list[int] | None, set[int]]:
+    """Story id of each result, and the stories of the relevant judged articles."""
+    if stories is None:
+        return None, set()
+    relevant = [url for url, grade in query.grades.items() if grade > 0]
+    found = stories([*urls, *relevant])
+    # A result missing from the lookup cannot share a story: give it a unique negative id.
+    ids = [found.get(url, -rank) for rank, url in enumerate(urls, start=1)]
+    return ids, {found[url] for url in relevant if url in found}
 
 
 def _average(runs: list[QueryRun]) -> dict[str, float]:
@@ -136,8 +177,12 @@ def evaluate(
     snapshot: dict[str, Any],
     depth: int = DEPTH,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    stories: StoryLookup | None = None,
 ) -> RunResult:
-    """Run every query of `dataset` and compute per-query and aggregate metrics."""
+    """Run every query of `dataset` and compute per-query and aggregate metrics.
+
+    With `stories`, also story-level metrics (`mrr_story`, `dup@10`); else they are NaN.
+    """
     for query in dataset.queries[:WARMUP_QUERIES]:
         searcher.search(Query(query.text, k=depth, as_of=query.as_of), snippets=False)
 
@@ -151,6 +196,7 @@ def evaluate(
         grades_by_url = query.grades
         grades = [grades_by_url.get(r.url) for r in response.results]
         ages = _age_hours(query.as_of, [r.published_at for r in response.results[:10]])
+        story_ids, relevant_stories = _story_ids(stories, query, [r.url for r in response.results])
         runs.append(
             QueryRun(
                 id=query.id,
@@ -159,10 +205,17 @@ def evaluate(
                 as_of=query.as_of.isoformat() if query.as_of else None,
                 n_relevant=query.n_relevant,
                 latency_ms=response.total_ms,
-                metrics=_query_metrics(query, grades, ages),
+                metrics=_query_metrics(query, grades, ages, story_ids, relevant_stories),
                 ranked=[
-                    RankedDoc(r.url, r.title, r.published_at.isoformat(), r.score, g)
-                    for r, g in zip(response.results, grades, strict=True)
+                    RankedDoc(
+                        r.url,
+                        r.title,
+                        r.published_at.isoformat(),
+                        r.score,
+                        g,
+                        story_ids[i] if story_ids else None,
+                    )
+                    for i, (r, g) in enumerate(zip(response.results, grades, strict=True))
                 ],
             )
         )

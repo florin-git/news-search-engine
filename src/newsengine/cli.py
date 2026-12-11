@@ -1,6 +1,8 @@
 """Command-line interface. A thin adapter: it parses arguments and calls the core library."""
 
 import json
+import logging
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -10,6 +12,7 @@ import typer
 from newsengine import __version__
 from newsengine.config import get_settings
 from newsengine.eval_cli import eval_app
+from newsengine.indexing.stories import StoryConfig, rebuild_stories
 from newsengine.ingest.collector import run_periodically
 from newsengine.ingest.factory import build_collector, build_http_client
 from newsengine.ingest.feeds import load_feed_sources
@@ -18,6 +21,7 @@ from newsengine.search import Query, SearchResponse
 from newsengine.search.factory import active_system, build_searcher, load_system
 from newsengine.storage import SQLiteArticleStore
 
+logger = logging.getLogger(__name__)
 app = typer.Typer(help="News search engine.", no_args_is_help=True)
 app.add_typer(eval_app, name="eval")
 
@@ -70,18 +74,40 @@ def collect(
     sources = load_feed_sources(settings.feeds_file)
     typer.echo(f"{len(sources)} feeds from {settings.feeds_file} -> {settings.db_path}")
 
+    story_config = _story_config()
     with SQLiteArticleStore(settings.db_path) as store, build_http_client(settings) as client:
         collector = build_collector(settings, store, client)
+
+        def poll_then_group() -> str:
+            report = collector.poll_once(sources).summary()
+            logger.info("stories: %s", rebuild_stories(store, story_config))
+            return report
+
         if once:
-            typer.echo(collector.poll_once(sources).summary())
+            typer.echo(poll_then_group())
             return
         interval_s = (interval_min or settings.poll_interval_min) * 60
         try:
-            run_periodically(
-                lambda: collector.poll_once(sources), interval_s, max_cycles=max_cycles
-            )
+            run_periodically(poll_then_group, interval_s, max_cycles=max_cycles)
         except KeyboardInterrupt:
             typer.echo("Stopped.")
+
+
+@app.command()
+def stories() -> None:
+    """Group stored articles into stories (same event, any outlet). Runs after each poll."""
+    settings = get_settings()
+    started = time.perf_counter()
+    with SQLiteArticleStore(settings.db_path) as store:
+        summary = rebuild_stories(store, _story_config())
+    for key, value in summary.items():
+        typer.echo(f"{key}: {value}")
+    typer.echo(f"took: {time.perf_counter() - started:.1f}s")
+
+
+def _story_config() -> StoryConfig:
+    settings = get_settings()
+    return StoryConfig(threshold=settings.story_threshold, window_h=settings.story_window_h)
 
 
 @app.command()

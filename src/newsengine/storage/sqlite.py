@@ -14,8 +14,9 @@ from newsengine.models import Article, FeedState, FetchStatus, iso_utc
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MEMORY = ":memory:"
+_MAX_PARAMS = 500  # ids per IN (...) query
 
 # On a URL conflict, keep what we already know unless the new row brings something better:
 # - body / description / fetch_status: keep the old value if the new one is empty or pending
@@ -146,12 +147,7 @@ class SQLiteArticleStore:
         return _row_to_article(row) if row else None
 
     def get_many(self, article_ids: Sequence[int]) -> dict[int, Article]:
-        if not article_ids:
-            return {}
-        placeholders = ",".join("?" * len(article_ids))
-        rows = self._conn.execute(
-            f"SELECT * FROM articles WHERE id IN ({placeholders})", list(article_ids)
-        )
+        rows = self._query_in("SELECT * FROM articles WHERE id IN ({})", article_ids)
         return {row["id"]: _row_to_article(row) for row in rows}
 
     def get_by_url(self, url: str) -> Article | None:
@@ -261,6 +257,64 @@ class SQLiteArticleStore:
         """When the newest article was stored (None for an empty database)."""
         value = self._conn.execute("SELECT MAX(indexed_at) FROM articles").fetchone()[0]
         return _from_db(value) if value else None
+
+    # ---------- StoryStore ----------
+
+    def replace_stories(self, stories: dict[int, int]) -> None:
+        """Replace all story assignments (article id -> story id) in one transaction."""
+        with self._conn:
+            self._conn.execute("DELETE FROM stories")
+            self._conn.executemany(
+                "INSERT INTO stories (article_id, story_id) VALUES (?, ?)", stories.items()
+            )
+
+    def has_stories(self) -> bool:
+        """False for databases created before stories existed (e.g. old snapshots)."""
+        row = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stories'"
+        ).fetchone()
+        return row is not None
+
+    def stories_of(self, article_ids: Sequence[int]) -> dict[int, int]:
+        """Story id per article. An article without an assignment is its own story."""
+        found = {
+            row["article_id"]: row["story_id"]
+            for row in self._query_in(
+                "SELECT article_id, story_id FROM stories WHERE article_id IN ({})", article_ids
+            )
+        }
+        return {i: found.get(i, i) for i in article_ids}
+
+    def stories_by_url(self, urls: Sequence[str]) -> dict[str, int]:
+        """Story id per stored URL (URLs not in the database are left out)."""
+        rows = self._query_in(
+            "SELECT a.url, COALESCE(s.story_id, a.id) AS story_id FROM articles a"
+            " LEFT JOIN stories s ON s.article_id = a.id WHERE a.url IN ({})",
+            urls,
+        )
+        return {row["url"]: row["story_id"] for row in rows}
+
+    def story_sizes(self, story_ids: Sequence[int]) -> dict[int, int]:
+        """Number of articles per story (1 for a story with no stored assignment)."""
+        found = {
+            row["story_id"]: row["n"]
+            for row in self._query_in(
+                "SELECT story_id, COUNT(*) AS n FROM stories WHERE story_id IN ({})"
+                " GROUP BY story_id",
+                story_ids,
+            )
+        }
+        return {i: found.get(i, 1) for i in story_ids}
+
+    def _query_in(self, sql_template: str, values: Sequence[int | str]) -> list[sqlite3.Row]:
+        """Run `sql_template` with an `IN ({})` list, in chunks (SQLite caps parameters)."""
+        rows: list[sqlite3.Row] = []
+        unique = list(dict.fromkeys(values))
+        for i in range(0, len(unique), _MAX_PARAMS):
+            chunk = unique[i : i + _MAX_PARAMS]
+            sql = sql_template.format(",".join("?" * len(chunk)))
+            rows.extend(self._conn.execute(sql, chunk))
+        return rows
 
     def count_by_status(self) -> dict[FetchStatus, int]:
         """Number of articles per fetch status (all statuses present, zero if none)."""

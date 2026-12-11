@@ -1,3 +1,4 @@
+import math
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -153,3 +154,40 @@ def test_pool_fills_missing_as_of(store: SQLiteArticleStore) -> None:
     [query] = pooled.queries
     assert query.as_of == before_any_article
     assert query.judgments == ()  # nothing was published yet at that time
+
+
+def test_story_metrics_credit_a_duplicate_that_stands_in_for_the_target() -> None:
+    other = "https://b.example.com/floods-too"
+    with SQLiteArticleStore(":memory:") as store:
+        target = store.upsert(
+            make_article(url=FLOODS, title="Coast hit", body="Floods.", fetch_status=FetchStatus.OK)
+        )
+        dup = store.upsert(
+            make_article(url=other, title="Floods, floods", body="Floods and floods.")
+        )
+        store.replace_stories({target: target, dup: target})
+        data = Dataset(
+            name="story",
+            queries=(EvalQuery("q", "floods", "kind_a", AS_OF, (Judgment(FLOODS, 2),)),),
+        )
+
+        def run(stages: tuple[str, ...], with_stories: bool = True) -> dict[str, float]:
+            system = SystemConfig(name="s", stages=stages)
+            result = evaluate(
+                build_searcher(system, store),
+                data,
+                system=system.to_dict(),
+                snapshot=SNAPSHOT,
+                stories=store.stories_by_url if with_stories else None,
+            )
+            return result.queries[0].metrics
+
+        plain = run(())  # ranking: dup, target
+        assert plain["mrr"] == 0.5 and plain["mrr_story"] == 1.0
+        assert plain["dup@10"] == 0.5
+
+        deduped = run(("dedupe",))  # the target is collapsed into its duplicate
+        assert deduped["mrr"] == 0.0 and deduped["mrr_story"] == 1.0
+        assert deduped["dup@10"] == 0.0
+
+        assert math.isnan(run((), with_stories=False)["mrr_story"])
