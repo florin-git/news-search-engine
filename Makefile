@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install lint format typecheck test check
+.PHONY: help install lint format typecheck test check eval
 
 help:  ## List available targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-10s %s\n", $$1, $$2}'
@@ -22,3 +22,9 @@ test:  ## Run unit tests (integration tests are skipped)
 	uv run pytest
 
 check: lint typecheck test  ## Everything CI runs. Must pass before every push.
+
+# Evaluation: make eval DB=data/snapshots/<file>.db DATASET=data/eval/<file>.json
+SYSTEMS ?= configs/systems/bm25.toml configs/systems/bm25-title1.toml
+
+eval:  ## Run SYSTEMS on DATASET over snapshot DB and print the comparison
+	uv run newsengine eval run --db $(DB) --dataset $(DATASET) $(addprefix --system ,$(SYSTEMS))

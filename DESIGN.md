@@ -1,7 +1,7 @@
 # DESIGN: News Search Engine
 
 Living document: design choices, reasons, and status. Update it when a decision changes (see the Decision log at the end).
-Last updated: 2026-12-11 · Status: ingestion and BM25 search work; evaluation next (see section 2).
+Last updated: 2026-12-11 · Status: ingestion, BM25 search and the evaluation harness work; API next (see section 2).
 
 ---
 
@@ -17,14 +17,15 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | Component | Status |
 |---|---|
 | Project skeleton (uv, settings, CLI, lint/types/tests, CI) | **done** |
-| Collector (RSS poller + page fetch + extraction) | **done** (69 feeds in `configs/feeds.toml`) |
+| Collector (RSS poller + page fetch + extraction) | **done** (70 feeds in `configs/feeds.toml`) |
 | Storage (SQLite + FTS5 sync, repository interface) | **done** |
 | v0 search: BM25 pipeline, snippets, CLI | **done** |
 | API | planned |
 | Dedupe / clustering | planned |
 | v1 dense retrieval + RRF fusion | planned |
 | v2 cross-encoder rerank | planned |
-| Evaluation harness + label sets | planned |
+| Evaluation harness: snapshots, synthetic set, runs, compare, pooling | **done** |
+| Hand-graded query set | in progress (queries drafted, grading to do) |
 | Time-sensitive ("latest") queries | **deferred** |
 | GDELT as second source | **deferred** |
 
@@ -45,6 +46,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | D11 | Python and packaging | **Python 3.12 + uv** | Latest numpy/scipy/scikit-learn need 3.12+. torch, onnxruntime, faiss-cpu, trafilatura, sentence-transformers, fastapi all support it. uv gives a fast, locked, reproducible env. | 3.11: works but pins older numpy/scipy. 3.13/3.14: supported by most, but no gain here. |
 | D12 | Search index backend | **SQLite FTS5 now**, OpenSearch later behind the `Retriever` interface | No Docker access on the dev machine, and FTS5 needs no server. Articles stay in SQLite (source of truth), the index can be rebuilt from it. | OpenSearch: better analyzers, highlighting, vectors; first choice once Docker is available. PostgreSQL as document store: drop-in later via the repository interface. |
 | D13 | Collector concurrency | **Thread pool for network, one worker per host for pages, all DB writes on one thread** | Parallel across hosts, never parallel on one host; no SQLite write contention; simple to reason about. | asyncio: faster at large scale, more complex. A queue + separate fetcher workers: the scaling path (section 13). |
+| D14 | Evaluation harness | **Frozen SQLite snapshot + JSON datasets + one JSON file per run + Markdown compare table** | Plain files are diffable and easy to read; the same `Searcher` as the API is evaluated; fingerprints of data and dataset make runs comparable or flag them. | MLflow / W&B: a server or account for a few runs. pandas: not needed for a table of means. `ranx`/`pytrec_eval`: fine, but the metrics are ~50 lines and tested. |
 
 ## 4. Stack
 
@@ -59,7 +61,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | Reranker | Cross-encoder **MiniLM** (ms-marco), ONNX/int8 as stretch | Top-30 only. |
 | Dedupe | MinHash on title + lead (`datasketch`) | Gives `cluster_id`. |
 | API | **FastAPI** + uvicorn | Returns per-stage timings. |
-| Eval / tests | `pytest`, plain Python scripts, `pandas` | `make eval` reproduces all numbers. |
+| Eval / tests | `pytest`; own metrics module, JSON datasets and run files | `newsengine eval ...` and `make eval` reproduce all numbers. See D14. |
 | Packaging | `Makefile`, optional Dockerfile | Docker is cut first if time is short. |
 
 (Model names are starting points; confirm they run well on CPU before locking.)
@@ -113,12 +115,35 @@ Feed failures are counted per feed (`error_count`) and never stop the poll. `new
 
 ## 8. Evaluation (centerpiece)
 No labels exist, so build two sets and compare them:
-1. **Synthetic known-item set** (hundreds of queries): query from an article's headline/entities, with the headline removed from indexed text for that probe. Measures recall/MRR. Biased toward lexical match (stated limitation).
-2. **Hand-graded set** (~30-50 queries): pool top-10 from each system variant, grade 0-2 by hand. Re-grade ~10% to measure my own consistency.
+1. **Synthetic known-item set** (hundreds of queries, `eval generate`): sample articles with a fetched body (≥500 chars, published before `as_of`) and write two queries per article; the article itself is the only relevant document (grade 2).
+   - `known_item_title`: up to 6 content words of the headline. A sanity check: BM25 should be near perfect.
+   - `known_item_body`: the 4 body words with the highest TF-IDF that are not in the headline (df ≥ 2, to skip typos). Closer to "I remember what the story was about".
+   - Limits: only the source article counts, so the same story from another outlet is a miss; queries are bags of rare words, which favours lexical retrieval.
+2. **Hand-graded set** (~30-50 queries): write realistic queries, pool the top 10 of every system (`eval pool`), grade each result by hand. Re-grade ~10% to measure my own consistency.
+   - Grades: 0 not relevant · 1 related (same topic, not what was asked) · 2 relevant · 3 the best answer (main story, recent, complete).
+   - Pooling keeps existing grades, so adding a system only asks for its new documents. `judged@10` in the results shows when a system returns many unjudged documents (pool again).
 
-Metrics: nDCG@10, Recall@50, MRR, dedupe rate, per-stage latency p50/p95, ingestion lag, index build time and RAM.
+**Time is recorded everywhere**, so "latest" queries (section 10) can be evaluated later with the same files:
+- each query has `as_of` (when it is asked; search hides later articles). Synthetic and pooled queries use the snapshot's last indexed time;
+- each judgment and each ranked result keeps the article's `published_at`;
+- `age_h@10` = median age of the top 10 at `as_of`, in hours. Today it is only reported; a freshness stage will be judged on it.
+
+**Metrics:** nDCG@10 (exponential gain), Recall@10, Recall@50, MRR, judged@10, age_h@10, latency p50/p95 (5 warm-up queries first). Per query kind and overall. Queries without any relevant judgment are skipped and counted.
+
+**Reproducibility:**
+- `newsengine snapshot` copies the live DB with the SQLite backup API (consistent while the collector writes). Evaluation opens it read-only.
+- The snapshot has a content fingerprint (ids, URLs, times, status, text lengths); a dataset has a fingerprint of its queries and grades. Both are stored in every run file. `eval compare` warns when runs differ in either.
+- A system is a small TOML file in `configs/systems/` (retriever, weights, stages). Same snapshot + dataset + system → same metrics.
+
+**Files:**
+```
+configs/systems/*.toml        system configs (committed)
+data/snapshots/*.db           frozen databases (not committed)
+data/eval/*.json              datasets: queries, as_of, judgments
+data/runs/*.json              one per run: config, snapshot info, metrics, per-query rankings
+```
+
 Output: an **ablation table** (BM25 → +freshness → +dedupe → +dense/RRF → +rerank), 5-10 failure cases, and notes where the two label sets disagree.
-Reproducibility: freeze a **snapshot** of the DB; queries take an `as_of` timestamp so recency scoring is deterministic.
 Caveat to state: a small index limits how far results generalize.
 
 ## 9. Latency targets (CPU, to measure and report)

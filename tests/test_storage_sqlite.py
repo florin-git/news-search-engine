@@ -1,3 +1,4 @@
+import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -214,3 +215,42 @@ def test_get_many(store: SQLiteArticleStore) -> None:
     assert set(found) == {first, second}
     assert found[second].url == "https://a.example.com/2"
     assert store.get_many([]) == {}
+
+
+# ---------- snapshots ----------
+
+
+def test_backup_creates_a_read_only_consistent_copy(tmp_path: Path) -> None:
+    with SQLiteArticleStore(tmp_path / "live.db") as live:
+        live.upsert(make_article())
+        live.backup(tmp_path / "snap.db")
+        live.upsert(make_article(url="https://a.example.com/after"))  # not in the snapshot
+        live_fingerprint = live.fingerprint()
+
+    with SQLiteArticleStore(tmp_path / "snap.db", read_only=True) as snap:
+        assert snap.count() == 1
+        info = snap.info()
+        assert info["articles"] == 1
+        assert info["fingerprint"] != live_fingerprint
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            snap.upsert(make_article(url="https://a.example.com/x"))
+
+
+def test_backup_refuses_to_overwrite(tmp_path: Path) -> None:
+    (tmp_path / "snap.db").write_text("")
+    with SQLiteArticleStore(tmp_path / "live.db") as live, pytest.raises(FileExistsError):
+        live.backup(tmp_path / "snap.db")
+
+
+def test_read_only_requires_an_existing_file(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        SQLiteArticleStore(tmp_path / "missing.db", read_only=True)
+
+
+def test_fingerprint_changes_with_content(store: SQLiteArticleStore) -> None:
+    empty = store.fingerprint()
+    store.upsert(make_article())
+    one = store.fingerprint()
+    assert empty != one
+    store.upsert(make_article(body="Now with a body.", fetch_status=FetchStatus.OK))
+    assert store.fingerprint() != one

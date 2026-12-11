@@ -85,7 +85,8 @@ class Searcher:
         self._snippet_chars = snippet_chars
         self._timer = timer
 
-    def search(self, query: Query) -> SearchResponse:
+    def search(self, query: Query, *, snippets: bool = True) -> SearchResponse:
+        """Run the pipeline. `snippets=False` skips snippet building (evaluation at depth 100)."""
         timings: dict[str, float] = {}
 
         with self._timed(timings, f"retrieve:{self._retriever.name}"):
@@ -100,23 +101,27 @@ class Searcher:
         with self._timed(timings, "hydrate"):
             articles = self._repository.get_many([c.article_id for c in top])
 
-        with self._timed(timings, "snippets"):
+        with self._timed(timings, "snippets" if snippets else "results"):
             results = [
-                self._to_result(candidate, articles[candidate.article_id], query)
+                self._to_result(candidate, articles[candidate.article_id], query, snippets)
                 for candidate in top
                 if candidate.article_id in articles  # deleted since indexing: skip
             ]
 
         return SearchResponse(query, results, retrieved, timings)
 
-    def _to_result(self, candidate: Candidate, article: Article, query: Query) -> SearchResult:
+    def _to_result(
+        self, candidate: Candidate, article: Article, query: Query, with_snippet: bool
+    ) -> SearchResult:
         return SearchResult(
             article_id=candidate.article_id,
             title=article.title,
             url=article.url,
             source=article.source,
             published_at=article.published_at,
-            snippet=best_snippet(article.text, query.text, self._snippet_chars),
+            snippet=(
+                best_snippet(article.text, query.text, self._snippet_chars) if with_snippet else ""
+            ),
             score=candidate.score,
             features=candidate.features,
         )
