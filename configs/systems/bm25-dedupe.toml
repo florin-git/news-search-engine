@@ -1,0 +1,5 @@
+# BM25 baseline + one article per story (see DESIGN.md, story clustering).
+name = "bm25-dedupe"
+retriever = "bm25"
+title_weight = 3.0
+stages = ["dedupe"]

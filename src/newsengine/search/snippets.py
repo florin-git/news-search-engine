@@ -2,19 +2,10 @@
 
 import re
 
-from newsengine.search.text import query_terms, tokenize
+from newsengine.search.text import light_stem, query_terms, tokenize
 
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+")
-_SUFFIXES = ("ing", "ed", "es", "s")
 ELLIPSIS = "…"
-
-
-def _stem(token: str) -> str:
-    """Very light stemming so "floods" matches "flood" and "rising" matches "rise"."""
-    for suffix in _SUFFIXES:
-        if token.endswith(suffix) and len(token) - len(suffix) >= 3:
-            return token[: -len(suffix)]
-    return token
 
 
 def _truncate(text: str, max_chars: int) -> str:
@@ -48,10 +39,10 @@ def best_snippet(text: str, query: str, max_chars: int = 400) -> str:
     text = " ".join(text.split())
     if not text:
         return ""
-    terms = {_stem(t) for t in query_terms(query)}
+    terms = {light_stem(t) for t in query_terms(query)}
     sentences = _SENTENCE_END_RE.split(text)
     # Tokenize each sentence once; windows reuse the per-sentence matches.
-    matches = [[s for s in map(_stem, tokenize(sentence)) if s in terms] for sentence in sentences]
+    matches = [[s for s in map(light_stem, tokenize(sent)) if s in terms] for sent in sentences]
 
     best_start, best_end, best_key = 0, 1, (0, 0)
     for start, end in _windows(sentences, max_chars):

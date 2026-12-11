@@ -57,3 +57,9 @@ def test_percentile_linear_interpolation() -> None:
 def test_mean() -> None:
     assert m.mean([1.0, 2.0]) == 1.5
     assert math.isnan(m.mean([]))
+
+
+def test_duplicate_rate_at_k() -> None:
+    assert m.duplicate_rate_at_k([1, 2, 1, 3, 2], 5) == pytest.approx(2 / 5)
+    assert m.duplicate_rate_at_k([1, 1, 1], 2) == pytest.approx(1 / 2)
+    assert m.duplicate_rate_at_k([], 10) == 0.0

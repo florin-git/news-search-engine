@@ -126,3 +126,25 @@ def test_serve_builds_the_api_and_starts_uvicorn(monkeypatch: pytest.MonkeyPatch
 
     health = TestClient(started["api"]).get("/health").json()  # type: ignore[arg-type]
     assert health["articles"] == 1 and health["system"] == "default"
+
+
+def test_stories_command_groups_articles() -> None:
+    seed_db()
+    result = runner.invoke(app, ["stories"])
+    assert result.exit_code == 0, result.output
+    assert "stories: 1" in result.stdout
+
+
+def test_collect_rebuilds_stories_after_a_poll(monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_db()
+
+    class FakeCollector:
+        def poll_once(self, sources: list[FeedSource]) -> PollReport:
+            return PollReport()
+
+    monkeypatch.setattr(cli, "build_collector", lambda *args: FakeCollector())
+    monkeypatch.setattr(cli, "load_feed_sources", lambda path: [])
+    assert runner.invoke(app, ["collect", "--once"]).exit_code == 0
+    with SQLiteArticleStore(Path("data") / "news.db") as store:
+        rows = store.connection.execute("SELECT COUNT(*) FROM stories").fetchone()[0]
+    assert rows == 1

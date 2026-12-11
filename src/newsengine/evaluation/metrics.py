@@ -6,7 +6,7 @@ Unjudged documents count as not relevant; `judged_at_k` reports how often that h
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 
 
 def dcg_at_k(grades: Sequence[int], k: int) -> float:
@@ -41,6 +41,19 @@ def judged_at_k(judged: Sequence[bool], k: int) -> float:
     """Share of the top k that has a judgment. Low values mean metrics are unreliable."""
     top = judged[:k]
     return sum(top) / len(top) if top else 0.0
+
+
+def duplicate_rate_at_k(groups: Sequence[Hashable], k: int) -> float:
+    """Share of the top k whose group (e.g. story) already appeared at a higher rank."""
+    top = groups[:k]
+    if not top:
+        return 0.0
+    seen: set[Hashable] = set()
+    repeats = 0
+    for group in top:
+        repeats += group in seen
+        seen.add(group)
+    return repeats / len(top)
 
 
 def percentile(values: Sequence[float], q: float) -> float:

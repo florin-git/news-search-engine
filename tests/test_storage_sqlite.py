@@ -260,3 +260,35 @@ def test_last_indexed_at(store: SQLiteArticleStore) -> None:
     assert store.last_indexed_at() is None
     store.upsert(make_article())
     assert store.last_indexed_at() == NOW
+
+
+def test_old_database_upgrades_to_stories_schema(tmp_path: Path) -> None:
+    path = tmp_path / "v1.db"
+    with SQLiteArticleStore(path) as store:
+        store.upsert(make_article())
+        store.connection.execute("DROP TABLE stories")
+        store.connection.execute("PRAGMA user_version = 1")
+    with SQLiteArticleStore(path, read_only=True) as old:
+        assert not old.has_stories()  # e.g. a snapshot taken before stories existed
+    with SQLiteArticleStore(path) as store:
+        assert store.has_stories()
+        assert store.connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_story_assignments(store: SQLiteArticleStore) -> None:
+    a, b, c = (store.upsert(make_article(url=f"https://x.example.com/{i}")) for i in range(3))
+    assert store.stories_of([a, b]) == {a: a, b: b}  # unassigned: own story
+    store.replace_stories({a: a, b: a, c: c})
+    assert store.stories_of([a, b, c]) == {a: a, b: a, c: c}
+    assert store.story_sizes([a, c]) == {a: 2, c: 1}
+    assert store.stories_by_url(["https://x.example.com/1", "https://missing.example.com"]) == {
+        "https://x.example.com/1": a
+    }
+    store.replace_stories({a: a})  # replaces everything
+    assert store.stories_of([b]) == {b: b}
+
+
+def test_id_lists_longer_than_one_query_chunk(store: SQLiteArticleStore) -> None:
+    ids = [store.upsert(make_article(url=f"https://x.example.com/{i}")) for i in range(1200)]
+    assert len(store.get_many(ids)) == 1200
+    assert len(store.stories_of(ids)) == 1200

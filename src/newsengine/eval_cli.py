@@ -59,7 +59,11 @@ def run(
         for system_path in system:
             config = load_system(system_path)
             result = evaluate(
-                build_searcher(config, store), data, system=config.to_dict(), snapshot=snapshot
+                build_searcher(config, store),
+                data,
+                system=config.to_dict(),
+                snapshot=snapshot,
+                stories=store.stories_by_url if store.has_stories() else None,
             )
             typer.echo(f"saved {save_run(result, runs_dir)}")
             results.append(result)
