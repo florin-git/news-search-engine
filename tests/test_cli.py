@@ -98,3 +98,31 @@ def test_search_rejects_bad_as_of() -> None:
 def test_no_arguments_shows_help() -> None:
     result = runner.invoke(app, [])
     assert "Usage" in result.output
+
+
+def test_search_uses_a_system_file(tmp_path: Path) -> None:
+    seed_db()
+    system = tmp_path / "s.toml"
+    system.write_text('name = "custom"\ntitle_weight = 1.0\n')
+    result = runner.invoke(app, ["search", "floods", "--json", "--system", str(system)])
+    assert result.exit_code == 0, result.output
+    assert len(json.loads(result.stdout)["results"]) == 1
+
+
+def test_serve_builds_the_api_and_starts_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
+    import uvicorn
+    from fastapi.testclient import TestClient
+
+    seed_db()
+    started: dict[str, object] = {}
+
+    def fake_run(api: object, **kwargs: object) -> None:
+        started.update(kwargs, api=api)
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    result = runner.invoke(app, ["serve", "--port", "9123"])
+    assert result.exit_code == 0, result.output
+    assert started["host"] == "127.0.0.1" and started["port"] == 9123
+
+    health = TestClient(started["api"]).get("/health").json()  # type: ignore[arg-type]
+    assert health["articles"] == 1 and health["system"] == "default"

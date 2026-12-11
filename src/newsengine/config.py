@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     title_weight: float = Field(default=3.0, gt=0)  # BM25 weight of title vs body (1.0)
     candidate_limit: int = Field(default=100, ge=1)  # retrieved before ranking stages
     snippet_chars: int = Field(default=400, ge=50)
+    system_file: Path | None = None  # a configs/systems/*.toml; None = the settings above
+
+    # API
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
 
     @property
     def db_path(self) -> Path:

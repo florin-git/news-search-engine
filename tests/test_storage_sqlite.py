@@ -254,3 +254,9 @@ def test_fingerprint_changes_with_content(store: SQLiteArticleStore) -> None:
     assert empty != one
     store.upsert(make_article(body="Now with a body.", fetch_status=FetchStatus.OK))
     assert store.fingerprint() != one
+
+
+def test_last_indexed_at(store: SQLiteArticleStore) -> None:
+    assert store.last_indexed_at() is None
+    store.upsert(make_article())
+    assert store.last_indexed_at() == NOW

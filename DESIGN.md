@@ -1,7 +1,7 @@
 # DESIGN: News Search Engine
 
 Living document: design choices, reasons, and status. Update it when a decision changes (see the Decision log at the end).
-Last updated: 2026-12-11 · Status: ingestion, BM25 search and the evaluation harness work; API next (see section 2).
+Last updated: 2026-12-11 · Status: ingestion, BM25 search, evaluation harness and HTTP API work; dedupe next (see section 2).
 
 ---
 
@@ -20,7 +20,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | Collector (RSS poller + page fetch + extraction) | **done** (70 feeds in `configs/feeds.toml`) |
 | Storage (SQLite + FTS5 sync, repository interface) | **done** |
 | v0 search: BM25 pipeline, snippets, CLI | **done** |
-| API | planned |
+| HTTP API (FastAPI): `/search`, `/health`, `newsengine serve` | **done** |
 | Dedupe / clustering | planned |
 | v1 dense retrieval + RRF fusion | planned |
 | v2 cross-encoder rerank | planned |
@@ -47,6 +47,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | D12 | Search index backend | **SQLite FTS5 now**, OpenSearch later behind the `Retriever` interface | No Docker access on the dev machine, and FTS5 needs no server. Articles stay in SQLite (source of truth), the index can be rebuilt from it. | OpenSearch: better analyzers, highlighting, vectors; first choice once Docker is available. PostgreSQL as document store: drop-in later via the repository interface. |
 | D13 | Collector concurrency | **Thread pool for network, one worker per host for pages, all DB writes on one thread** | Parallel across hosts, never parallel on one host; no SQLite write contention; simple to reason about. | asyncio: faster at large scale, more complex. A queue + separate fetcher workers: the scaling path (section 13). |
 | D14 | Evaluation harness | **Frozen SQLite snapshot + JSON datasets + one JSON file per run + Markdown compare table** | Plain files are diffable and easy to read; the same `Searcher` as the API is evaluated; fingerprints of data and dataset make runs comparable or flag them. | MLflow / W&B: a server or account for a few runs. pandas: not needed for a table of means. `ranx`/`pytrec_eval`: fine, but the metrics are ~50 lines and tested. |
+| D15 | API | **FastAPI, sync endpoints, one read-only SQLite connection per request**; typed response models; no auth/CORS yet | FastAPI gives validation and OpenAPI docs for a future UI. SQLite connections are bound to one thread and opening one costs well under 1 ms, so per request is simplest and safe; WAL keeps reads from blocking the collector. | A shared connection with a lock: serializes requests. Async endpoints: SQLite calls would block the event loop. A connection pool: not needed at this load. |
 
 ## 4. Stack
 
@@ -60,7 +61,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | Dense | `sentence-transformers`, **bge-small-en-v1.5** (384-d) | CPU friendly. At this size, brute-force numpy search is enough. `faiss-cpu` (prebuilt wheels) if it grows. |
 | Reranker | Cross-encoder **MiniLM** (ms-marco), ONNX/int8 as stretch | Top-30 only. |
 | Dedupe | MinHash on title + lead (`datasketch`) | Gives `cluster_id`. |
-| API | **FastAPI** + uvicorn | Returns per-stage timings. |
+| API | **FastAPI** + uvicorn | Returns per-stage timings. Docs at `/docs`. See D15. |
 | Eval / tests | `pytest`; own metrics module, JSON datasets and run files | `newsengine eval ...` and `make eval` reproduce all numbers. See D14. |
 | Packaging | `Makefile`, optional Dockerfile | Docker is cut first if time is short. |
 
@@ -111,7 +112,7 @@ Feed failures are counted per feed (`error_count`) and never stop the poll. `new
 - **`as_of`:** hides articles published after a given time, for reproducible evaluation on a moving index.
 - **Snippet:** at query time, split the text into sentences, take windows of whole sentences up to 400 chars, pick the window covering the most distinct query terms (light stemming); ties go to the earlier window; no match → the lead. Highlighting is left to the client. No chunk index in v0.
 - **Chunking:** v0 indexes whole articles (news is short). Dense embeds title + first ~256 tokens. Real passage chunks (~200 tokens, title-prefixed) only if dense results show a need. Chunk scores would aggregate to article by max.
-- **API response:** `{query, took_ms, timings, results: [{title, url, source, published_at, snippet, score}]}`. Full text is never returned.
+- **API:** `GET /search?q=&k=&as_of=` → `{query, k, as_of, system, candidates, timings_ms, total_ms, results: [{rank, title, url, source, published_at, snippet, score, features}]}`. Full text is never returned. `GET /health` → article count and `last_indexed_at` (how fresh the index is). Invalid input → 422, missing database → 503. The system served is chosen by `NEWSENGINE_SYSTEM_FILE` or `--system`.
 
 ## 8. Evaluation (centerpiece)
 No labels exist, so build two sets and compare them:
@@ -155,6 +156,9 @@ Plan, not built yet:
 - Explicit window → filter on `published_at`. Implicit → freshness boost scaled by intent strength.
 - Topic-less "latest news" → rank by recency × importance (importance = number of outlets in the story cluster).
 - Existing systems do the same idea (query deserves freshness; Exa/Tavily expose date filters; live crawl is an escape hatch).
+- **Risk to cover: close but obsolete.** Today time is used only by the `as_of` filter and as a tie-break, so an old article that matches the words well can beat a newer one on the same topic (e.g. last quarter's rate decision). Fix in layers: story clustering (show the newest or best article per story, also handles live-blog updates), then a freshness stage whose strength depends on the query.
+- **Live RSS check when the index is stale** (idea): if the query has recency terms and `last_indexed_at` (exposed by `/health`) is older than a threshold, poll the feeds once at query time (conditional GET, feeds only, no page fetch), add new items as `pending`, and rank them with the rest. Bounded by a time budget so latency stays predictable; results say when they come from a live check.
+- **How to evaluate:** grade 3 already rewards recent, complete answers; `age_h@10` is in every run; replay the same query at several `as_of` times and check that results move with the news.
 
 ## 11. Findings that shaped the design (measured 2026-12-10)
 - 7 of 8 sample feeds worked. Descriptions are short (median ~80-190 chars; Guardian ~590). Only Ars Technica ships body text. Feeds hold only 10-56 items, so polling must be continuous. ETag/Last-Modified only on some.
@@ -176,6 +180,7 @@ Plan, not built yet:
   - Title weight 3 helps headline queries (MRR +0.016) and is neutral on body queries: kept as default.
   - Most misses are the same story from another outlet ranked above the target: a dedupe problem, not a relevance one.
   - Fixes found by the trial run: the generator now skips articles dated after `as_of` (CBS publishes date-only times, some in the future), and drops one-letter leftovers of contractions ("I'd" → "d").
+- API on the live DB (32 hand queries × 3, warm, 10 results with snippets): pipeline p50 8 ms / p95 17 ms, HTTP p50 11 ms / p95 20 ms. Snippets were the largest cost (p95 23 ms): each sentence is now tokenized once instead of once per window, 2× faster with identical output (checked on 320 snippets).
 - Known issues: the same story from several outlets fills the top results (planned: near-dup clustering); DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet (fix together with a URL migration, to avoid duplicate rows).
 
 ## 12. Left out on purpose
@@ -207,3 +212,4 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 | 2026-12-11 | SQLite FTS5 as search index for now, OpenSearch later (D12) |
 | 2026-12-11 | Collector: thread pool, one worker per host, single-thread DB writes (D13) |
 | 2026-12-11 | Evaluation harness: frozen snapshots, JSON datasets and run files, Markdown compare; hand grades 0-3 (D14) |
+| 2026-12-11 | HTTP API: FastAPI, one read-only connection per request (D15) |

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from newsengine.config import Settings
-from newsengine.search.factory import SystemConfig, load_system
+from newsengine.search.factory import SystemConfig, active_system, load_system
 
 SYSTEMS_DIR = Path(__file__).parents[1] / "configs" / "systems"
 
@@ -40,3 +40,9 @@ def test_invalid_system_files(tmp_path: Path, content: str, error: str) -> None:
 def test_default_system_follows_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NEWSENGINE_TITLE_WEIGHT", "5")
     assert SystemConfig.from_settings(Settings()).title_weight == 5.0
+
+
+def test_active_system_prefers_the_system_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert active_system(Settings()).name == "default"
+    monkeypatch.setenv("NEWSENGINE_SYSTEM_FILE", str(SYSTEMS_DIR / "bm25-title1.toml"))
+    assert active_system(Settings()).title_weight == 1.0

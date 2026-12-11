@@ -257,6 +257,11 @@ class SQLiteArticleStore:
             "fingerprint": self.fingerprint(),
         }
 
+    def last_indexed_at(self) -> datetime | None:
+        """When the newest article was stored (None for an empty database)."""
+        value = self._conn.execute("SELECT MAX(indexed_at) FROM articles").fetchone()[0]
+        return _from_db(value) if value else None
+
     def count_by_status(self) -> dict[FetchStatus, int]:
         """Number of articles per fetch status (all statuses present, zero if none)."""
         counts = {status: 0 for status in FetchStatus}

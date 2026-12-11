@@ -15,11 +15,16 @@ from newsengine.ingest.factory import build_collector, build_http_client
 from newsengine.ingest.feeds import load_feed_sources
 from newsengine.log import configure_logging
 from newsengine.search import Query, SearchResponse
-from newsengine.search.factory import SystemConfig, build_searcher
+from newsengine.search.factory import active_system, build_searcher, load_system
 from newsengine.storage import SQLiteArticleStore
 
 app = typer.Typer(help="News search engine.", no_args_is_help=True)
 app.add_typer(eval_app, name="eval")
+
+SystemOption = Annotated[
+    Path | None,
+    typer.Option(help="System config (configs/systems/*.toml). Default: from settings."),
+]
 
 
 @app.callback()
@@ -136,14 +141,40 @@ def search(
         str | None, typer.Option(help="Only articles published up to this ISO date/time.")
     ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+    system: SystemOption = None,
 ) -> None:
     """Search the stored articles."""
     settings = get_settings()
+    config = load_system(system) if system else active_system(settings)
     with SQLiteArticleStore(settings.db_path) as store:
-        response = build_searcher(SystemConfig.from_settings(settings), store).search(
+        response = build_searcher(config, store).search(
             Query(text=query, k=k, as_of=_parse_as_of(as_of))
         )
     if as_json:
         typer.echo(json.dumps(response.to_dict(), indent=2, ensure_ascii=False))
     else:
         _print_response(response)
+
+
+@app.command()
+def serve(
+    host: Annotated[str | None, typer.Option(help="Default: NEWSENGINE_API_HOST.")] = None,
+    port: Annotated[int | None, typer.Option(help="Default: NEWSENGINE_API_PORT.")] = None,
+    system: SystemOption = None,
+) -> None:
+    """Run the HTTP API (docs at /docs)."""
+    # Imported here: only this command needs the web stack (keeps other commands fast).
+    import uvicorn
+
+    from newsengine.api import create_app
+
+    settings = get_settings()
+    config = load_system(system) if system else active_system(settings)
+    db_path = settings.db_path
+    api = create_app(config, lambda: SQLiteArticleStore(db_path, read_only=True))
+    uvicorn.run(
+        api,
+        host=host or settings.api_host,
+        port=port or settings.api_port,
+        log_level=settings.log_level.lower(),
+    )
