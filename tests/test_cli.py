@@ -6,6 +6,7 @@ from typer.testing import CliRunner
 
 from newsengine import __version__, cli
 from newsengine.cli import app
+from newsengine.ingest import service
 from newsengine.ingest.collector import PollReport
 from newsengine.ingest.feeds import FeedSource
 from newsengine.models import FetchStatus
@@ -48,11 +49,11 @@ def test_collect_once_runs_one_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     polled: list[list[FeedSource]] = []
 
     class FakeCollector:
-        def poll_once(self, sources: list[FeedSource]) -> PollReport:
+        def poll_once(self, sources: list[FeedSource], fetch_pages: bool = True) -> PollReport:
             polled.append(sources)
             return PollReport(feeds_total=len(sources), feeds_ok=1)
 
-    monkeypatch.setattr(cli, "build_collector", lambda *args: FakeCollector())
+    monkeypatch.setattr(service, "build_collector", lambda *args: FakeCollector())
     result = runner.invoke(app, ["collect", "--once"])
 
     assert result.exit_code == 0, result.output
@@ -109,23 +110,79 @@ def test_search_uses_a_system_file(tmp_path: Path) -> None:
     assert len(json.loads(result.stdout)["results"]) == 1
 
 
-def test_serve_builds_the_api_and_starts_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
+def fake_uvicorn(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     import uvicorn
-    from fastapi.testclient import TestClient
 
-    seed_db()
     started: dict[str, object] = {}
 
     def fake_run(api: object, **kwargs: object) -> None:
         started.update(kwargs, api=api)
 
     monkeypatch.setattr(uvicorn, "run", fake_run)
-    result = runner.invoke(app, ["serve", "--port", "9123"])
+    return started
+
+
+def test_serve_no_collect_serves_the_existing_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    started = fake_uvicorn(monkeypatch)
+    seed_db()
+    monkeypatch.setattr(cli, "_start_collection", lambda settings: pytest.fail("collected"))
+    result = runner.invoke(app, ["serve", "--no-collect", "--port", "9123"])
     assert result.exit_code == 0, result.output
     assert started["host"] == "127.0.0.1" and started["port"] == 9123
+    assert "http://127.0.0.1:9123" in result.stdout
 
     health = TestClient(started["api"]).get("/health").json()  # type: ignore[arg-type]
     assert health["articles"] == 1 and health["system"] == "default"
+
+
+def test_serve_no_collect_needs_an_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_uvicorn(monkeypatch)
+    result = runner.invoke(app, ["serve", "--no-collect"])
+    assert result.exit_code == 1
+    assert "run without --no-collect" in result.output
+
+
+def test_serve_reads_feeds_first_then_collects_in_the_background(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = fake_uvicorn(monkeypatch)
+    monkeypatch.setattr(cli, "load_feed_sources", lambda path: [])
+    polls: list[bool] = []
+
+    class FakeCollector:
+        def poll_once(self, sources: list[FeedSource], fetch_pages: bool = True) -> PollReport:
+            polls.append(fetch_pages)
+            return PollReport()
+
+    monkeypatch.setattr(service, "build_collector", lambda *args: FakeCollector())
+    background: list[object] = []
+
+    class FakeBackground:
+        def __init__(self, open_session: object, interval_s: float) -> None:
+            background.append(interval_s)
+
+        def start(self) -> None:
+            background.append("started")
+
+        def stop(self) -> None:
+            background.append("stopped")
+
+    monkeypatch.setattr(cli, "BackgroundCollection", FakeBackground)
+    result = runner.invoke(app, ["serve"])
+    assert result.exit_code == 0, result.output
+    assert polls == [False]  # first poll: feeds only, no page fetches
+    assert "Fetching the latest news" in result.stdout
+    assert background == [15 * 60, "started", "stopped"]  # stopped when the server exits
+    assert "api" in started
+
+    # An index updated within the poll interval is served without the first poll.
+    with SQLiteArticleStore(Path("data") / "news.db") as store:
+        store.upsert(make_article(title="Fresh"))
+    polls.clear()
+    result = runner.invoke(app, ["serve"])
+    assert "Index is up to date." in result.stdout and polls == []
 
 
 def test_stories_command_groups_articles() -> None:
@@ -139,10 +196,10 @@ def test_collect_rebuilds_stories_after_a_poll(monkeypatch: pytest.MonkeyPatch) 
     seed_db()
 
     class FakeCollector:
-        def poll_once(self, sources: list[FeedSource]) -> PollReport:
+        def poll_once(self, sources: list[FeedSource], fetch_pages: bool = True) -> PollReport:
             return PollReport()
 
-    monkeypatch.setattr(cli, "build_collector", lambda *args: FakeCollector())
+    monkeypatch.setattr(service, "build_collector", lambda *args: FakeCollector())
     monkeypatch.setattr(cli, "load_feed_sources", lambda path: [])
     assert runner.invoke(app, ["collect", "--once"]).exit_code == 0
     with SQLiteArticleStore(Path("data") / "news.db") as store:

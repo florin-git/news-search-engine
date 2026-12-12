@@ -39,11 +39,14 @@ By default results go through BM25 → **min_match** (an article must contain mo
 
 ## HTTP API
 ```bash
-uv run newsengine serve                          # http://127.0.0.1:8000, docs at /docs
+uv run newsengine serve                          # fetch news, then serve http://127.0.0.1:8000 (docs at /docs)
+uv run newsengine serve --no-collect             # serve the existing index only, no network
 curl "http://127.0.0.1:8000/search?q=interest+rates&k=5"
 curl "http://127.0.0.1:8000/health"              # article count, last indexed time
 ```
 `/search` takes `q`, `k` (1-100) and an optional `as_of` time. It returns ranked articles (title, link, source, time, snippet, score) and per-stage timings. The API reads the database without blocking the collector, so both can run at once.
+
+`serve` first reads all feeds (about 30 s on first start; skipped if the index was updated within the poll interval), so search works right away on titles and summaries. It then polls every 15 minutes in the background, fetching full article texts too. Ctrl-C stops both.
 
 ### Query log
 Every search served by the API is appended to `data/logs/queries.jsonl`: time, query text, time intent, result counts, latency and when the index was last updated. Nothing about the user is stored (no IP address). It stays on your machine. Turn it off with `NEWSENGINE_QUERY_LOG=false`.

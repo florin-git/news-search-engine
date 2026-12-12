@@ -10,12 +10,12 @@ from typing import Annotated
 import typer
 
 from newsengine import __version__
-from newsengine.config import get_settings
+from newsengine.config import Settings, get_settings
 from newsengine.eval_cli import eval_app
 from newsengine.indexing.stories import StoryConfig, rebuild_stories
 from newsengine.ingest.collector import run_periodically
-from newsengine.ingest.factory import build_collector, build_http_client
 from newsengine.ingest.feeds import load_feed_sources
+from newsengine.ingest.service import BackgroundCollection, poll_session
 from newsengine.log import configure_logging
 from newsengine.querylog import JsonlQueryLog, NullQueryLog, QueryLog, read_records, summarize
 from newsengine.search import Query, SearchResponse
@@ -75,21 +75,13 @@ def collect(
     sources = load_feed_sources(settings.feeds_file)
     typer.echo(f"{len(sources)} feeds from {settings.feeds_file} -> {settings.db_path}")
 
-    story_config = _story_config()
-    with SQLiteArticleStore(settings.db_path) as store, build_http_client(settings) as client:
-        collector = build_collector(settings, store, client)
-
-        def poll_then_group() -> str:
-            report = collector.poll_once(sources).summary()
-            logger.info("stories: %s", rebuild_stories(store, story_config))
-            return report
-
+    with poll_session(settings, sources, _story_config()) as poll:
         if once:
-            typer.echo(poll_then_group())
+            typer.echo(poll())
             return
         interval_s = (interval_min or settings.poll_interval_min) * 60
         try:
-            run_periodically(poll_then_group, interval_s, max_cycles=max_cycles)
+            run_periodically(poll, interval_s, max_cycles=max_cycles)
         except KeyboardInterrupt:
             typer.echo("Stopped.")
 
@@ -188,8 +180,20 @@ def serve(
     host: Annotated[str | None, typer.Option(help="Default: NEWSENGINE_API_HOST.")] = None,
     port: Annotated[int | None, typer.Option(help="Default: NEWSENGINE_API_PORT.")] = None,
     system: SystemOption = None,
+    collect: Annotated[
+        bool,
+        typer.Option(
+            "--collect/--no-collect",
+            help="Fetch the latest news first and keep collecting while running.",
+        ),
+    ] = True,
 ) -> None:
-    """Run the HTTP API (docs at /docs)."""
+    """Run the search page and HTTP API (docs at /docs).
+
+    By default it first reads all feeds (about 30 s; skipped if the index is already up to
+    date), then serves while polling every NEWSENGINE_POLL_INTERVAL_MIN minutes in the
+    background. --no-collect serves the existing index only.
+    """
     # Imported here: only this command needs the web stack (keeps other commands fast).
     import uvicorn
 
@@ -198,16 +202,53 @@ def serve(
     settings = get_settings()
     config = load_system(system) if system else active_system(settings)
     db_path = settings.db_path
+    if not collect and not db_path.exists():
+        typer.echo(f"No index at {db_path}: run without --no-collect to fetch news.", err=True)
+        raise typer.Exit(1)
+    background = _start_collection(settings) if collect else None
+
     query_log: QueryLog = (
         JsonlQueryLog(settings.query_log_path) if settings.query_log else NullQueryLog()
     )
     api = create_app(config, lambda: SQLiteArticleStore(db_path, read_only=True), query_log)
-    uvicorn.run(
-        api,
-        host=host or settings.api_host,
-        port=port or settings.api_port,
-        log_level=settings.log_level.lower(),
+    host, port = host or settings.api_host, port or settings.api_port
+    typer.echo(f"Search page: http://{host}:{port}  (Ctrl-C to stop)")
+    try:
+        uvicorn.run(api, host=host, port=port, log_level=settings.log_level.lower())
+    finally:
+        if background is not None:
+            background.stop()
+
+
+def _start_collection(settings: Settings) -> BackgroundCollection:
+    """Make the index current (feeds only, fast), then keep polling on a thread."""
+    sources = load_feed_sources(settings.feeds_file)
+    story_config = _story_config()
+    if _index_is_current(settings):
+        typer.echo("Index is up to date.")
+    else:
+        typer.echo(f"Fetching the latest news from {len(sources)} feeds (about 30 s)...")
+        with poll_session(settings, sources, story_config, fetch_pages=False) as poll:
+            poll()
+        with SQLiteArticleStore(settings.db_path) as store:
+            typer.echo(
+                f"{store.count()} articles ready; full texts keep loading in the background."
+            )
+    background = BackgroundCollection(
+        lambda: poll_session(settings, sources, story_config), settings.poll_interval_min * 60
     )
+    background.start()
+    return background
+
+
+def _index_is_current(settings: Settings) -> bool:
+    """True if an article was stored within the last poll interval."""
+    if not settings.db_path.exists():
+        return False
+    with SQLiteArticleStore(settings.db_path, read_only=True) as store:
+        last = store.last_indexed_at()
+    age_min = (datetime.now(UTC) - last).total_seconds() / 60 if last else None
+    return age_min is not None and age_min < settings.poll_interval_min
 
 
 @app.command()
