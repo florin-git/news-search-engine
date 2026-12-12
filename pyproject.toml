@@ -45,7 +45,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "N", "RUF"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "experiments"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]

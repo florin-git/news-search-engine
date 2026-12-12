@@ -23,7 +23,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | HTTP API (FastAPI): `/search`, `/health`, `newsengine serve` | **done** |
 | Story clustering + `dedupe` stage | **done** |
 | Time intent + freshness stage; default pipeline = BM25 → freshness → dedupe | **done** |
-| Live RSS check for recent-intent queries on a stale index | planned (next) |
+| Live RSS check for recent-intent queries on a stale index | measured (experiment), not built; decision pending |
 | v1 dense retrieval + RRF fusion | planned |
 | v2 cross-encoder rerank | planned |
 | Evaluation harness: snapshots, synthetic set, runs, compare, pooling | **done** |
@@ -160,9 +160,12 @@ Caveat to state: a small index limits how far results generalize.
 BM25 < 20 ms · dense (+query embedding) < 50 ms · cross-encoder on 30 docs ~100-300 ms · end-to-end p95 < ~500 ms.
 
 ## 10. Time-sensitive queries
+Background: established practice and how our choices relate to it are in [docs/freshness.md](docs/freshness.md).
+
 Built (D17): rule-based time intent; explicit window → filter on `published_at`; freshness boost scaled by intent; newest article per story for recent intent; time cues removed from the search terms.
 
 Still open:
+- **Live RSS check:** measured (section 11, "Live RSS check experiment"). Worth it only as a guarded fallback when the index is more than ~1 h stale; with healthy 15-minute polling it costs about 2 s per query for about +2 points of recall.
 - Topic-less "latest news" → rank by recency × importance (importance = `story_size`, the number of outlets covering the story).
 - Staleness *across* stories (last week's rate decision vs today's: different stories) is handled only by the freshness decay, and cannot be measured on a corpus of a few days. Needs a longer collection and a replay set.
 - Existing systems do the same idea (query deserves freshness; Exa/Tavily expose date filters; live crawl is an escape hatch).
@@ -216,6 +219,21 @@ Still open:
   - Example on the live index the morning after the Fury v Joshua fight: plain BM25 answers "fury joshua" with pre-fight predictions (Dec 7-11); the default pipeline shows the result and reactions.
   - Cost: about +0.7 ms p50; known-item MRR −0.027 (mostly dedupe hiding the exact target behind another outlet's copy; MRR story −0.010).
   - New issue: results can come from one outlet only (top 4 of "fury joshua" all Sky Sports). Source diversity (e.g. at most 2 per outlet in the top 10) is a cheap next stage.
+- **Live RSS check experiment** (2026-12-12; scripts in `experiments/live_rss/`). Replay on snapshot `cf9bbc9dc4cb`: at 9 query times T, an index last refreshed L hours before T, with and without a live poll at T that adds the gap's feed items (title + description, no page fetch; only items still inside their feed's window, only feeds that answer within the budget). 1,195 "latest" queries pooled (newest-in-story, stories of ≥ 2 articles). R@10 = the newest article of the story is in the top 10 (default pipeline):
+
+  | index staleness | stale | + live, all feeds | + live, 2 s budget | + live, 1 s budget | always fresh |
+  |---|---|---|---|---|---|
+  | 15 min | 0.941 | 0.970 | 0.964 | 0.946 | 0.971 |
+  | 1 h | 0.885 | 0.969 | 0.952 | 0.909 | 0.971 |
+  | 3 h | 0.751 | 0.962 | 0.927 | 0.816 | 0.971 |
+  | 6 h | 0.605 | 0.944 | 0.885 | 0.713 | 0.971 |
+  | 12 h | 0.405 | 0.918 | 0.818 | 0.568 | 0.971 |
+
+  - **Quality:** a full live poll recovers almost everything up to 3 h of staleness, and most of it at 12 h (feeds still hold the items: median feed window 62 h, shortest 2 h). Ranking with titles + descriptions only is close to full text for these queries (gap queries at 3 h: MRR 0.93 vs 0.96).
+  - **Cost:** a full poll of the 70 feeds takes 15-19 s: one feed (CBC) times out at 15 s, and politeness (≥ 1 s between requests to a host) serializes the 8 BBC and 8 Guardian feeds. Single feeds answer in 0.15-0.4 s (median). With one worker per feed: 17 feeds answer within 1 s, 42 within 2 s, 61 within 5 s. So a live check needs a hard budget, and a 2 s budget recovers about 75-80% of what a full poll finds. Search itself takes about 8 ms, so even a 2 s check makes such queries ~250× slower.
+  - **Ingesting live items:** 3-4 ms per item as written (each insert commits on its own; one transaction per batch should fix it), and a full story rebuild takes 0.7-1.9 s: a live check would need incremental story assignment.
+  - **Conclusion:** with the collector healthy (index ≤ 15 min stale) the gain is small (+2.3 points of R@10 on "latest" queries for +2 s). With an index stale for an hour or more (collector down or lagging, like the 7 h outage of 2026-12-12 night) the gain is large (3 h: 0.75 → 0.93 with a 2 s budget). Keeping the index fresh is cheaper: conditional polling is mostly 304s, and alerting on `last_indexed_at` catches outages.
+  - Caveats: feed windows and response times come from one measurement (a Saturday morning); `published_at` stands in for when an item appears in its feed; queries are synthetic and built from the same data.
 - Known issues: DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet. Harmless today (each DW article has one URL); fix together with a URL migration, to avoid duplicate rows.
 
 ## 12. Left out on purpose
@@ -251,3 +269,4 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 | 2026-12-11 | HTTP API: FastAPI, one read-only connection per request (D15) |
 | 2026-12-11 | Story clustering (TF-IDF, threshold 0.5, 72 h) and `dedupe` stage; story-level metrics (D16) |
 | 2026-12-12 | Time intent + freshness stage; newest article per story for recent intent; default pipeline BM25 → freshness → dedupe (D17) |
+| 2026-12-12 | Freshness background written up (docs/freshness.md); live RSS check measured: only worth it as a fallback when the index is more than ~1 h stale |
