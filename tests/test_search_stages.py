@@ -130,11 +130,15 @@ def test_dedupe_shows_the_newest_story_article_for_recent_queries() -> None:
 
 def counter(
     contains: dict[int, set[str]],
-) -> Callable[[Sequence[str], Sequence[int]], dict[int, int]]:
-    """Fake term counter: article id -> the words it contains."""
+) -> Callable[[Sequence[Sequence[str]], Sequence[int]], dict[int, int]]:
+    """Fake term counter: article id -> the words it contains. A term (a tuple of
+    alternative forms) counts once if any form is contained."""
 
-    def count(terms: Sequence[str], ids: Sequence[int]) -> dict[int, int]:
-        hits = {i: sum(t in contains.get(i, set()) for t in terms) for i in ids}
+    def count(terms: Sequence[Sequence[str]], ids: Sequence[int]) -> dict[int, int]:
+        hits = {
+            i: sum(any(form in contains.get(i, set()) for form in forms) for forms in terms)
+            for i in ids
+        }
         return {i: n for i, n in hits.items() if n}
 
     return count
@@ -177,3 +181,9 @@ def test_min_match_of_nothing() -> None:
 def test_min_match_config_validation(bad: dict[str, float]) -> None:
     with pytest.raises(ValueError, match="min_match"):
         MinMatchConfig(**bad)  # type: ignore[arg-type]
+
+
+def test_min_match_counts_an_acronym_once_whatever_form_matched() -> None:
+    stage = MinMatch(counter({1: {"election", "american"}, 2: {"election"}}))
+    kept = stage.apply(Query("US election"), [Candidate(1, 2.0), Candidate(2, 1.0)])
+    assert [c.article_id for c in kept] == [1]

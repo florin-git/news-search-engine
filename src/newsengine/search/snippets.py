@@ -2,8 +2,8 @@
 
 import re
 
+from newsengine.search.terms import search_terms
 from newsengine.search.text import light_stem, tokenize
-from newsengine.search.time_intent import topic_terms
 
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+")
 # Extraction leaves a space where a link ended: "the vaccine , Ervebo ." -> "vaccine, Ervebo."
@@ -42,8 +42,10 @@ def best_snippet(text: str, query: str, max_chars: int = 400) -> str:
     text = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", " ".join(text.split()))
     if not text:
         return ""
-    # Topic terms only: "latest" or "today" should not decide which passage is shown.
-    terms = {light_stem(t) for t in topic_terms(query)}
+    # Topic terms only ("latest" or "today" should not decide which passage is shown),
+    # with every word of every form ("US" also highlights "American").
+    forms = search_terms(query).forms()
+    terms = {light_stem(t) for form in forms for t in tokenize(form)}
     sentences = _SENTENCE_END_RE.split(text)
     # Tokenize each sentence once; windows reuse the per-sentence matches.
     matches = [[s for s in map(light_stem, tokenize(sent)) if s in terms] for sent in sentences]

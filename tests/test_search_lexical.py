@@ -60,7 +60,9 @@ def test_tokenize_and_query_terms() -> None:
 
 
 def test_match_expression_quotes_every_term() -> None:
-    assert build_match_expression("floods north") == '"floods" OR "north"'
+    assert build_match_expression("floods north") == '"floods" OR "north" OR "floods north"'
+    expression = build_match_expression("US floods")
+    assert expression is not None and '"united states"' in expression and '"floods"' in expression
     assert build_match_expression("   ?!  ") is None
 
 
@@ -122,12 +124,18 @@ def test_empty_query_returns_nothing(store: SQLiteArticleStore) -> None:
 def test_matched_term_counts_use_the_index_tokenizer(store: SQLiteArticleStore) -> None:
     ids = {store.get_many([i])[i].url.rsplit("/", 1)[1]: i for i in range(1, 4)}
     counts = matched_term_counts(
-        store.connection, ["flood", "coast", "election"], list(ids.values())
+        store.connection, [("flood",), ("coast",), ("election",)], list(ids.values())
     )
     # Stemming agrees with retrieval: "flood" counts for "Floods" and "flooded".
     assert counts == {ids["floods"]: 2, ids["rates"]: 1, ids["election"]: 1}
 
 
 def test_matched_term_counts_only_look_at_given_articles(store: SQLiteArticleStore) -> None:
-    assert matched_term_counts(store.connection, ["floods"], [3]) == {}
-    assert matched_term_counts(store.connection, ["floods"], []) == {}
+    assert matched_term_counts(store.connection, [("floods",)], [3]) == {}
+    assert matched_term_counts(store.connection, [("floods",)], []) == {}
+
+
+def test_a_term_counts_once_if_any_form_matches(store: SQLiteArticleStore) -> None:
+    # "floods" article: both forms match, still one term.
+    counts = matched_term_counts(store.connection, [("flood", "coast"), ("vote",)], [1, 2, 3])
+    assert counts == {1: 1, 2: 1, 3: 1}

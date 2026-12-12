@@ -18,8 +18,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from newsengine.search.terms import search_terms
 from newsengine.search.text import light_stem
-from newsengine.search.time_intent import detect_time_intent, topic_terms
+from newsengine.search.time_intent import detect_time_intent
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +116,8 @@ def query_key(query: str) -> str:
 
     "Cricket scores", "cricket score" and "latest cricket scores" share one key.
     """
-    return " ".join(sorted({_group_stem(t) for t in topic_terms(query)}))
+    first_forms = [term[0] for term in search_terms(query).terms]  # "US" -> "us"
+    return " ".join(sorted({_group_stem(t) for t in first_forms}))
 
 
 def _group_stem(term: str) -> str:

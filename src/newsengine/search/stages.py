@@ -7,14 +7,16 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from newsengine.search.base import Candidate, Query
-from newsengine.search.time_intent import TimeIntent, detect_time_intent, topic_terms
+from newsengine.search.terms import search_terms
+from newsengine.search.time_intent import TimeIntent, detect_time_intent
 from newsengine.storage import StoryStore
 
 logger = logging.getLogger(__name__)
 
 TimeLookup = Callable[[Sequence[int]], dict[int, datetime]]  # article id -> published_at
-# (terms, article ids) -> article id -> how many of the terms the article contains
-TermCounter = Callable[[Sequence[str], Sequence[int]], dict[int, int]]
+# (terms, article ids) -> article id -> how many terms it contains; a term is a tuple of
+# alternative forms, any one of which counts
+TermCounter = Callable[[Sequence[Sequence[str]], Sequence[int]], dict[int, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +59,7 @@ class MinMatch:
         self._config = config
 
     def apply(self, query: Query, candidates: list[Candidate]) -> list[Candidate]:
-        terms = topic_terms(query.text)
+        terms = search_terms(query.text).terms
         if not candidates or not terms:
             return candidates
         needed = self._config.required(len(terms))
