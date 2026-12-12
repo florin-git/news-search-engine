@@ -265,6 +265,14 @@ def test_pending_articles_are_retried_in_later_polls(
     assert sorted(fetcher.page_calls) == sorted(links)  # each page fetched exactly once
 
 
+def test_feeds_only_poll_leaves_pages_for_later(
+    store: SQLiteArticleStore, fetcher: FakeFetcher
+) -> None:
+    report = make_collector(store, fetcher).poll_once([FEED], fetch_pages=False)
+    assert report.new_articles == 3 and fetcher.page_calls == []
+    assert store.count_by_status()[FetchStatus.PENDING] == 3  # searchable, bodies come later
+
+
 # ---------- loop ----------
 
 
@@ -294,6 +302,18 @@ def test_run_periodically_survives_a_failing_cycle() -> None:
 
     assert run_periodically(flaky, 0.0, max_cycles=2, sleep=lambda _: None) == 2
     assert len(attempts) == 2
+
+
+def test_run_periodically_can_be_stopped() -> None:
+    stop = threading.Event()
+    calls: list[int] = []
+
+    def task() -> None:
+        calls.append(1)
+        stop.set()  # e.g. the server shuts down during a poll
+
+    # The 1 h wait is cut short and no further cycle starts.
+    assert run_periodically(task, 3600.0, should_stop=stop.is_set, sleep=stop.wait) == 1
 
 
 def test_results_are_saved_per_host_without_waiting_for_slow_hosts() -> None:

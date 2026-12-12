@@ -91,8 +91,12 @@ class Collector:
         self._clock = clock
         self._monotonic = monotonic
 
-    def poll_once(self, sources: Sequence[FeedSource]) -> PollReport:
-        """Run one full poll over `sources` and return what happened."""
+    def poll_once(self, sources: Sequence[FeedSource], *, fetch_pages: bool = True) -> PollReport:
+        """Run one poll over `sources` and return what happened.
+
+        With `fetch_pages=False` only the feeds are read: new articles are searchable at
+        once (title + description) and stay pending until a later poll fetches their pages.
+        """
         started = self._monotonic()
         now = self._clock()
         report = PollReport(feeds_total=len(sources))
@@ -101,10 +105,11 @@ class Collector:
         self._store_new_items(feed_results, now, report)
         # New items are pending now, together with leftovers from earlier polls
         # (host budget reached, host skipped). Newest first, so fresh news wins the budget.
-        pending = self._store.list_by_status(
-            FetchStatus.PENDING, limit=self._config.max_pending_per_poll
-        )
-        self._fetch_pages(pending, report)
+        if fetch_pages:
+            pending = self._store.list_by_status(
+                FetchStatus.PENDING, limit=self._config.max_pending_per_poll
+            )
+            self._fetch_pages(pending, report)
 
         report.duration_s = self._monotonic() - started
         logger.info("poll done: %s", report.summary())
@@ -240,15 +245,19 @@ def run_periodically(
     interval_s: float,
     *,
     max_cycles: int | None = None,
-    sleep: Callable[[float], None] = time.sleep,
+    should_stop: Callable[[], bool] = lambda: False,
+    sleep: Callable[[float], object] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> int:
     """Run `task` every `interval_s` seconds (start to start). Returns the cycles run.
 
-    A failing cycle is logged and the loop goes on; Ctrl-C (KeyboardInterrupt) stops it.
+    A failing cycle is logged and the loop goes on. It stops after `max_cycles`, when
+    `should_stop()` is true (checked before each cycle), or on Ctrl-C (KeyboardInterrupt).
+    For a loop another thread can wake and stop, pass `sleep=event.wait` and
+    `should_stop=event.is_set`.
     """
     cycles = 0
-    while max_cycles is None or cycles < max_cycles:
+    while (max_cycles is None or cycles < max_cycles) and not should_stop():
         started = monotonic()
         try:
             task()
