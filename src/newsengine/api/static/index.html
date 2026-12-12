@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>News search</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #656d76; --line: #d8dee4;
+    --link: #0b57d0; --visited: #6a3fb5; --focus: #0b57d0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171a; --fg: #e6e8eb; --muted: #9aa3ad; --line: #30363d;
+      --link: #8ab4f8; --visited: #c58af9; --focus: #8ab4f8;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 48px 20px 64px; }
+  h1 { font-size: 1.5rem; margin: 0 0 20px; letter-spacing: -0.01em; }
+  form { display: flex; gap: 8px; }
+  input[type="search"] {
+    flex: 1; font: inherit; padding: 10px 14px; color: var(--fg); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  button {
+    font: inherit; padding: 10px 18px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--fg); color: var(--bg);
+  }
+  input:focus-visible, button:focus-visible, a:focus-visible {
+    outline: 2px solid var(--focus); outline-offset: 2px;
+  }
+  #status { color: var(--muted); margin: 24px 0 0; }
+  #status:empty { display: none; }
+  ol { list-style: none; padding: 0; margin: 16px 0 0; }
+  li { padding: 18px 0; border-bottom: 1px solid var(--line); }
+  li:last-child { border-bottom: 0; }
+  .title { font-size: 1.1rem; font-weight: 600; color: var(--link); text-decoration: none; }
+  .title:visited { color: var(--visited); }
+  .title:hover { text-decoration: underline; }
+  .meta { color: var(--muted); font-size: 0.875rem; margin: 2px 0 6px; }
+  .snippet { margin: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>News search</h1>
+  <form id="search" role="search">
+    <input id="q" name="q" type="search" placeholder="Search the news" aria-label="Search the news"
+           maxlength="500" autocomplete="off" autofocus required>
+    <button type="submit">Search</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+  <ol id="results"></ol>
+</main>
+<script>
+  // The page only calls GET /search and renders what it returns. Text is always set with
+  // textContent, never as HTML, so article titles and snippets cannot inject markup.
+  const form = document.getElementById("search");
+  const input = document.getElementById("q");
+  const status = document.getElementById("status");
+  const list = document.getElementById("results");
+
+  function timeAgo(iso) {
+    const minutes = Math.max(0, (Date.now() - new Date(iso).getTime()) / 60000);
+    if (minutes < 60) return `${Math.round(minutes)} min ago`;
+    const hours = minutes / 60;
+    if (hours < 24) return `${Math.round(hours)} h ago`;
+    const days = Math.round(hours / 24);
+    return days === 1 ? "1 day ago" : `${days} days ago`;
+  }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function renderResult(result) {
+    const item = el("li");
+    const link = el("a", "title", result.title);
+    link.href = result.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const meta = [result.source, timeAgo(result.published_at)];
+    const more = (result.features.story_size || 1) - 1;
+    if (more > 0) meta.push(`${more} more ${more === 1 ? "article" : "articles"} on this story`);
+    const date = new Date(result.published_at).toLocaleString();
+    const metaLine = el("div", "meta", meta.join(" · "));
+    metaLine.title = date;
+    item.append(link, metaLine, el("p", "snippet", result.snippet));
+    return item;
+  }
+
+  async function search(query) {
+    list.replaceChildren();
+    status.textContent = "Searching…";
+    try {
+      const response = await fetch(`/search?${new URLSearchParams({ q: query, k: 10 })}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      status.textContent = data.results.length ? "" : "No results.";
+      list.replaceChildren(...data.results.map(renderResult));
+    } catch (error) {
+      status.textContent = "Search is not available right now.";
+    }
+  }
+
+  function runFromUrl() {
+    const query = new URLSearchParams(location.search).get("q") || "";
+    input.value = query;
+    if (query.trim()) search(query.trim());
+    else { list.replaceChildren(); status.textContent = ""; }
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const query = input.value.trim();
+    if (!query) return;
+    history.pushState(null, "", `?${new URLSearchParams({ q: query })}`);
+    search(query);
+  });
+  window.addEventListener("popstate", runFromUrl);  // back/forward buttons
+  runFromUrl();  // a shared link like /?q=floods searches at once
+</script>
+</body>
+</html>

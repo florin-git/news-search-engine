@@ -10,11 +10,12 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
+from importlib.resources import files
 from typing import Annotated
 
 from fastapi import FastAPI, Request
 from fastapi import Query as QueryParam
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from newsengine import __version__
 from newsengine.api.schemas import HealthOut, SearchOut
@@ -30,6 +31,7 @@ StoreOpener = Callable[[], AbstractContextManager[SQLiteArticleStore]]
 
 MAX_QUERY_CHARS = 500
 MAX_K = 100
+SEARCH_PAGE = "static/index.html"  # a single page calling /search; no build step
 
 
 def create_app(
@@ -51,6 +53,13 @@ def create_app(
     def index_missing(request: Request, exc: FileNotFoundError) -> JSONResponse:
         logger.error("database not found: %s", exc)
         return JSONResponse(status_code=503, content={"detail": "search index not available"})
+
+    page = files("newsengine.api").joinpath(SEARCH_PAGE).read_text(encoding="utf-8")
+
+    @app.get("/", include_in_schema=False)
+    def search_page() -> HTMLResponse:
+        """The search page: a box and a list of results with links."""
+        return HTMLResponse(page)
 
     @app.get("/health")
     def health() -> HealthOut:

@@ -26,6 +26,7 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | Minimum term match (`min_match`); default pipeline = BM25 → min_match → freshness → dedupe | **done** |
 | Query log (JSON Lines) + `queries` report of searches with no results | **done** |
 | `serve` = first feed read, then API + background collection (one command for a local demo) | **done** |
+| Search page at `/` (one static HTML file, plain JS calling `/search`) | **done** |
 | Live RSS check for recent-intent queries on a stale index | measured (experiment), not built: continuous collection keeps the index fresh enough |
 | v1 dense retrieval + RRF fusion | planned |
 | v2 cross-encoder rerank | planned |
@@ -127,6 +128,7 @@ Feed failures are counted per feed (`error_count`) and never stop the poll. `new
 - **`as_of`:** hides articles published after a given time, for reproducible evaluation on a moving index.
 - **Snippet:** at query time, split the text into sentences, take windows of whole sentences up to 400 chars, pick the window covering the most distinct query terms (light stemming); ties go to the earlier window; no match → the lead. Highlighting is left to the client. No chunk index in v0.
 - **Chunking:** v0 indexes whole articles (news is short). Dense embeds title + first ~256 tokens. Real passage chunks (~200 tokens, title-prefixed) only if dense results show a need. Chunk scores would aggregate to article by max.
+- **Search page:** `GET /` serves one static HTML file (no build step, no external resources) with a search box and up to 10 results: title linking to the original, source, age, "N more articles on this story" (from `story_size`), snippet. The query is kept in the URL (`/?q=...`), so a search can be shared or reloaded. It shows no index status; limitations are in the README.
 - **API:** `GET /search?q=&k=&as_of=` → `{query, k, as_of, system, candidates, timings_ms, total_ms, results: [{rank, title, url, source, published_at, snippet, score, features}]}`. Full text is never returned. `GET /health` → article count and `last_indexed_at` (how fresh the index is). Invalid input → 422, missing database → 503. The system served is chosen by `NEWSENGINE_SYSTEM_FILE` or `--system`.
 
 ## 8. Evaluation (centerpiece)
@@ -248,10 +250,10 @@ Still open:
   - 10 queries about things we did not index (e.g. "Ferrari Testarossa restoration", "tax rules for freelancers in Portugal"): 2 now return nothing, the average result count drops 10 → 4.5. The rest still match 2 of 3 or 3 of 4 words somewhere ("lattice quantum chromodynamics" → an article on quantum computing and lattice cryptography): word overlap cannot tell those apart, a semantic check could.
   - Fraction sweep (off-index empty / hand queries empty): 0.5 → 0/10, 0/32; **0.75 → 2/10, 0/32**; 1.0 → 5/10, 4/32.
   - Counting terms: one FTS5 query per term, ids filtered in Python: 0.46 ms per query, against 9.3 ms with `rowid IN (...)`, which FTS5 does not use as an index.
-- Known issues: DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet. Harmless today (each DW article has one URL); fix together with a URL migration, to avoid duplicate rows.
+- Known issues: DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet. Harmless today (each DW article has one URL); fix together with a URL migration, to avoid duplicate rows. Some extracted texts keep page boilerplate (e.g. a video-player notice on France24 pages), which can show up in snippets; a per-site cleanup or a better extractor setting would fix it.
 
 ## 12. Left out on purpose
-Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning, multilingual support, user personalization, Kubernetes/Terraform.
+Large-scale crawling, a full UI (only a minimal search page), auth, distributed serving, model training/fine-tuning, multilingual support, user personalization, Kubernetes/Terraform.
 
 ## 13. Scaling path
 - **Ingestion:** more feeds, push/sitemaps instead of polling, a queue between fetchers and indexers, ingestion-lag alerts.
@@ -290,3 +292,4 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 | 2026-12-12 | `min_match` stage in the default pipeline: out-of-index queries return nothing rather than unrelated results (D18) |
 | 2026-12-12 | Query log of API searches + `queries` report of empty searches (D19) |
 | 2026-12-12 | Delivery as a local install: `serve` fetches news, then serves while collecting (D20) |
+| 2026-12-12 | Minimal search page at `/`; snippets ignore time cues and fix spaces before punctuation |
