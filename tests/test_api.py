@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from newsengine.api import create_app
 from newsengine.models import FetchStatus
+from newsengine.querylog import JsonlQueryLog, read_records
 from newsengine.search.factory import SystemConfig
 from newsengine.storage import SQLiteArticleStore
 from tests.factories import DEFAULT_TIME, make_article
@@ -97,3 +98,29 @@ def test_missing_database_is_503(tmp_path: Path) -> None:
     response = TestClient(app).get("/search", params={"q": "floods"})
     assert response.status_code == 503
     assert response.json() == {"detail": "search index not available"}
+
+
+def test_every_search_is_logged_without_user_data(tmp_path: Path) -> None:
+    db, log_path = tmp_path / "news.db", tmp_path / "queries.jsonl"
+    seed(db)
+    now = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
+    app = create_app(
+        SystemConfig(name="m", stages=("min_match",)),
+        lambda: SQLiteArticleStore(db, read_only=True),
+        JsonlQueryLog(log_path),
+        clock=lambda: now,
+    )
+    client = TestClient(app)
+    client.get("/search", params={"q": "latest floods"})
+    client.get("/search", params={"q": "floods volcano"})  # "floods" alone is not enough
+
+    found, empty = read_records(log_path)
+    assert (found.query, found.intent, found.results, found.matched) == (
+        "latest floods",
+        "recent",
+        2,
+        2,
+    )
+    assert found.at == now and found.last_indexed_at == INDEXED_AT
+    assert (empty.results, empty.candidates, empty.matched) == (0, 2, 0)
+    assert "ip" not in log_path.read_text()

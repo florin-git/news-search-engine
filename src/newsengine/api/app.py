@@ -18,8 +18,10 @@ from fastapi.responses import JSONResponse
 
 from newsengine import __version__
 from newsengine.api.schemas import HealthOut, SearchOut
+from newsengine.querylog import NullQueryLog, QueryLog, QueryRecord, intent_of
 from newsengine.search import Query
 from newsengine.search.factory import SystemConfig, build_searcher
+from newsengine.search.searcher import SearchResponse
 from newsengine.storage import SQLiteArticleStore
 
 logger = logging.getLogger(__name__)
@@ -30,8 +32,15 @@ MAX_QUERY_CHARS = 500
 MAX_K = 100
 
 
-def create_app(system: SystemConfig, open_store: StoreOpener) -> FastAPI:
-    """Build the API for one search system. `open_store` gives a store per request."""
+def create_app(
+    system: SystemConfig,
+    open_store: StoreOpener,
+    query_log: QueryLog | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> FastAPI:
+    """Build the API for one search system. `open_store` gives a store per request;
+    every search served is recorded in `query_log` (nothing is recorded if None)."""
+    log = query_log or NullQueryLog()
     app = FastAPI(
         title="News Search API",
         version=__version__,
@@ -67,12 +76,30 @@ def create_app(system: SystemConfig, open_store: StoreOpener) -> FastAPI:
         query = Query(text=q, k=k, as_of=_utc(as_of))
         with open_store() as store:
             response = build_searcher(system, store).search(query)
+            last_indexed_at = store.last_indexed_at()
+        log.record(_record(response, clock(), last_indexed_at))
         logger.info(
             "search k=%d results=%d total_ms=%.1f", k, len(response.results), response.total_ms
         )
         return SearchOut.model_validate({**response.to_dict(), "system": system.name})
 
     return app
+
+
+def _record(
+    response: SearchResponse, at: datetime, last_indexed_at: datetime | None
+) -> QueryRecord:
+    return QueryRecord(
+        at=at,
+        query=response.query.text,
+        intent=intent_of(response.query.text),
+        k=response.query.k,
+        results=len(response.results),
+        candidates=response.candidates,
+        matched=response.stage_counts.get("min_match"),
+        total_ms=round(response.total_ms, 2),
+        last_indexed_at=last_indexed_at,
+    )
 
 
 def _utc(value: datetime | None) -> datetime | None:

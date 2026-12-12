@@ -51,11 +51,17 @@ class Settings(BaseSettings):
     # API
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
+    query_log: bool = True  # record searches served by the API (no user data) in query_log_path
 
     @property
     def db_path(self) -> Path:
         """Location of the SQLite database."""
         return self.data_dir / self.db_filename
+
+    @property
+    def query_log_path(self) -> Path:
+        """JSON Lines file of searches served by the API."""
+        return self.data_dir / "logs" / "queries.jsonl"
 
 
 @lru_cache(maxsize=1)

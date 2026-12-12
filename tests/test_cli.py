@@ -148,3 +148,20 @@ def test_collect_rebuilds_stories_after_a_poll(monkeypatch: pytest.MonkeyPatch) 
     with SQLiteArticleStore(Path("data") / "news.db") as store:
         rows = store.connection.execute("SELECT COUNT(*) FROM stories").fetchone()[0]
     assert rows == 1
+
+
+def test_queries_reports_empty_searches() -> None:
+    result = runner.invoke(app, ["queries"])
+    assert result.exit_code == 0 and "No searches logged yet" in result.stdout
+
+    from newsengine.config import get_settings
+    from newsengine.querylog import JsonlQueryLog
+    from tests.test_querylog import record
+
+    log = JsonlQueryLog(get_settings().query_log_path)
+    for query, results in [("cricket scores", 0), ("floods", 2), ("Cricket score", 0)]:
+        log.record(record(query, results))
+    result = runner.invoke(app, ["queries"])
+    assert result.exit_code == 0
+    assert "searches: 3 · no results: 2 (67%)" in result.stdout
+    assert "2  Cricket score" in result.stdout
