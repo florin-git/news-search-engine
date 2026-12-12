@@ -1,7 +1,7 @@
 # DESIGN: News Search Engine
 
 Living document: design choices, reasons, and status. Update it when a decision changes (see the Decision log at the end).
-Last updated: 2026-12-11 · Status: ingestion, BM25 search, evaluation, HTTP API and story dedupe work; freshness next (see section 2).
+Last updated: 2026-12-12 · Status: ingestion, BM25 search, evaluation, HTTP API, story dedupe and freshness work; live RSS check next (see section 2).
 
 ---
 
@@ -22,7 +22,8 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | v0 search: BM25 pipeline, snippets, CLI | **done** |
 | HTTP API (FastAPI): `/search`, `/health`, `newsengine serve` | **done** |
 | Story clustering + `dedupe` stage | **done** |
-| Freshness stage (time-aware ranking) | planned (next) |
+| Time intent + freshness stage; default pipeline = BM25 → freshness → dedupe | **done** |
+| Live RSS check for recent-intent queries on a stale index | planned (next) |
 | v1 dense retrieval + RRF fusion | planned |
 | v2 cross-encoder rerank | planned |
 | Evaluation harness: snapshots, synthetic set, runs, compare, pooling | **done** |
@@ -43,13 +44,14 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | D7 | Reranking | **Small cross-encoder on top-30, CPU** | Biggest quality gain per effort. Latency affordable on 30 docs. | LLM reranker: no API. Big cross-encoder: too slow on CPU. |
 | D8 | Ranking signals | **Freshness decay, source prior, near-dup clustering** | Signals "beyond relevance" are where news ranking differs from generic search. | Learned LTR: not enough labels. |
 | D9 | Evaluation | **Two label sets, no LLM judge** (see section 8) | No labels exist and no LLM API. | LLM judge: unavailable. Cross-encoder as judge: circular. |
-| D10 | "Latest news" queries | **Deferred** | Needs the base pipeline first. | Planned approach in section 10. |
+| D10 | "Latest news" queries | **Partly built** (D17): time intent, freshness, newest-per-story. Topic-less "latest news" and the live RSS check still open | Needed the base pipeline and stories first. | See section 10. |
 | D11 | Python and packaging | **Python 3.12 + uv** | Latest numpy/scipy/scikit-learn need 3.12+. torch, onnxruntime, faiss-cpu, trafilatura, sentence-transformers, fastapi all support it. uv gives a fast, locked, reproducible env. | 3.11: works but pins older numpy/scipy. 3.13/3.14: supported by most, but no gain here. |
 | D12 | Search index backend | **SQLite FTS5 now**, OpenSearch later behind the `Retriever` interface | No Docker access on the dev machine, and FTS5 needs no server. Articles stay in SQLite (source of truth), the index can be rebuilt from it. | OpenSearch: better analyzers, highlighting, vectors; first choice once Docker is available. PostgreSQL as document store: drop-in later via the repository interface. |
 | D13 | Collector concurrency | **Thread pool for network, one worker per host for pages, all DB writes on one thread** | Parallel across hosts, never parallel on one host; no SQLite write contention; simple to reason about. | asyncio: faster at large scale, more complex. A queue + separate fetcher workers: the scaling path (section 13). |
 | D14 | Evaluation harness | **Frozen SQLite snapshot + JSON datasets + one JSON file per run + Markdown compare table** | Plain files are diffable and easy to read; the same `Searcher` as the API is evaluated; fingerprints of data and dataset make runs comparable or flag them. | MLflow / W&B: a server or account for a few runs. pandas: not needed for a table of means. `ranx`/`pytrec_eval`: fine, but the metrics are ~50 lines and tested. |
 | D15 | API | **FastAPI, sync endpoints, one read-only SQLite connection per request**; typed response models; no auth/CORS yet | FastAPI gives validation and OpenAPI docs for a future UI. SQLite connections are bound to one thread and opening one costs well under 1 ms, so per request is simplest and safe; WAL keeps reads from blocking the collector. | A shared connection with a lock: serializes requests. Async endpoints: SQLite calls would block the event loop. A connection pool: not needed at this load. |
 | D16 | Story clustering | **TF-IDF cosine on title (×2) + lead, greedy in time order: join the story of the most similar earlier article if cosine ≥ 0.5 and within 72 h. Full rebuild after each poll into a separate `stories` table. `dedupe` stage keeps the best-ranked article per story** | No labels or models needed, ~1 s for 2.5k articles, deterministic. Threshold chosen by reading pairs at each similarity band: ≥ 0.5 is almost always the same event; 0.4-0.5 mixes in same-topic stories. Precision first: a wrong merge hides a relevant article. | MinHash: finds near-identical text only, misses the same event rewritten by another outlet. Embeddings: better recall on paraphrased headlines; reuse them once dense retrieval exists. Batch clustering (HDBSCAN, agglomerative): no natural incremental form, harder to explain. |
+| D17 | Freshness | **Rule-based time intent (recent / neutral / evergreen, plus explicit windows). Stage: score × ((1 − w) + w · 0.5^(age / half-life)), age at `as_of` or now. w = 0.2, half-life 72 h for neutral queries; 0.4 and 24 h for recent intent; 0 for evergreen. Time cues are removed from the search terms. For recent intent, `dedupe` shows the story's newest candidate. Default pipeline: BM25 → freshness → dedupe** | Multiplying keeps relevance in charge: an old article keeps at least 1 − w of its score. Rules need no query logs and are easy to read. Weights picked on the newest-in-story and known-item sets (section 11): stronger neutral freshness finds more up-to-date articles but costs known-item precision. | Learned intent classifier and learning-to-rank on age: need logs or labels. Hard date filter for every query: hides relevant background. Additive recency bonus: depends on the scale of BM25 scores. |
 
 ## 4. Stack
 
@@ -110,9 +112,11 @@ Feed failures are counted per feed (`error_count`) and never stop the poll. `new
 | v1 | Near-dup clustering, freshness decay, dense retrieval + RRF | Each measured in the ablation table |
 | v2 | Cross-encoder rerank on top-30, final score blend | Weights tuned on dev queries, reported on held-out |
 
-- **Pipeline (`Searcher`):** retrieve (top 100) → ranking stages (listed in the system file, e.g. `dedupe`) → keep top k → hydrate articles → snippets. Every stage is timed. CLI, API and evaluation share it.
-- **Query parsing:** lowercase word tokens, stopwords dropped (unless the query is only stopwords), each term double-quoted and OR-ed. Quoting makes user input unable to inject FTS5 syntax; BM25 ranks docs matching more and rarer terms higher. Title weight 3× body.
-- **Stories and `dedupe`:** see D16. The stage walks candidates in rank order and keeps the first per story; scores are unchanged. Kept results carry `story_dups` (duplicates collapsed among the candidates) and `story_size` (articles in the story: how widely it is covered, a future importance signal). A UI can show "+N more outlets".
+- **Pipeline (`Searcher`):** retrieve (top 100) → ranking stages (listed in the system file; default `freshness` then `dedupe`) → keep top k → hydrate articles → snippets. Every stage is timed. CLI, API and evaluation share it.
+- **Query parsing:** lowercase word tokens, stopwords dropped (unless the query is only stopwords), each term double-quoted and OR-ed. Quoting makes user input unable to inject FTS5 syntax; BM25 ranks docs matching more and rarer terms higher. Title weight 3× body. Recent-time cues ("latest", "today", ...) are not search terms: they say *when*, not *what* (kept if nothing else is left).
+- **Time intent** (`time_intent.py`): recent if the query has a cue like "latest", "breaking", "today" (some cues also set a window: "today" 24 h, "this week" 7 days); evergreen for "what is", "how does", "history of", ...; else neutral. Recent wins when both appear.
+- **Freshness stage:** see D17. Adds features `age_h` and `freshness` (the decay). An explicit window drops older candidates unless none would remain. Runs before `dedupe`, so story order already reflects age.
+- **Stories and `dedupe`:** see D16. The stage groups candidates by story and keeps one per story at the rank of its best candidate. The article shown is that best one, or the story's newest candidate for recent-intent queries (feature `story_newest`). Kept results carry `story_dups` (duplicates collapsed among the candidates) and `story_size` (articles in the story: how widely it is covered, a future importance signal). A UI can show "+N more outlets".
 - **`as_of`:** hides articles published after a given time, for reproducible evaluation on a moving index.
 - **Snippet:** at query time, split the text into sentences, take windows of whole sentences up to 400 chars, pick the window covering the most distinct query terms (light stemming); ties go to the earlier window; no match → the lead. Highlighting is left to the client. No chunk index in v0.
 - **Chunking:** v0 indexes whole articles (news is short). Dense embeds title + first ~256 tokens. Real passage chunks (~200 tokens, title-prefixed) only if dense results show a need. Chunk scores would aggregate to article by max.
@@ -126,6 +130,7 @@ No labels exist, so build two sets and compare them:
    - Limits: only the source article counts, so the same story from another outlet is a miss; queries are bags of rare words, which favours lexical retrieval.
 2. **Hand-graded set** (~30-50 queries): write realistic queries, pool the top 10 of every system (`eval pool`), grade each result by hand. Re-grade ~10% to measure my own consistency.
    - Grades: 0 not relevant · 1 related (same topic, not what was asked) · 2 relevant · 3 the best answer (main story, recent, complete).
+3. **Newest-in-story set** (`eval generate --kind newest-in-story`): developing stories (≥ 3 articles over ≥ 6 h before `as_of`); query = words shared by their headlines; the newest article is the only relevant one. Each story gives two queries: with a "latest" cue (`newest_in_story`) and without (`newest_in_story_nocue`). Plain MRR = "is the up-to-date article first?", `mrr_story` = "was the story found?". Limits: assumes the newest article is the best answer (clearly true with "latest", debatable without); inherits clustering errors; only measures staleness *within* a story.
    - Pooling keeps existing grades, so adding a system only asks for its new documents. `judged@10` in the results shows when a system returns many unjudged documents (pool again).
 
 **Time is recorded everywhere**, so "latest" queries (section 10) can be evaluated later with the same files:
@@ -154,13 +159,14 @@ Caveat to state: a small index limits how far results generalize.
 ## 9. Latency targets (CPU, to measure and report)
 BM25 < 20 ms · dense (+query embedding) < 50 ms · cross-encoder on 30 docs ~100-300 ms · end-to-end p95 < ~500 ms.
 
-## 10. Deferred: time-sensitive queries
-Plan, not built yet:
-- Detect time intent with rules ("latest", "today", "breaking", "this week").
-- Explicit window → filter on `published_at`. Implicit → freshness boost scaled by intent strength.
-- Topic-less "latest news" → rank by recency × importance (importance = number of outlets in the story cluster).
+## 10. Time-sensitive queries
+Built (D17): rule-based time intent; explicit window → filter on `published_at`; freshness boost scaled by intent; newest article per story for recent intent; time cues removed from the search terms.
+
+Still open:
+- Topic-less "latest news" → rank by recency × importance (importance = `story_size`, the number of outlets covering the story).
+- Staleness *across* stories (last week's rate decision vs today's: different stories) is handled only by the freshness decay, and cannot be measured on a corpus of a few days. Needs a longer collection and a replay set.
 - Existing systems do the same idea (query deserves freshness; Exa/Tavily expose date filters; live crawl is an escape hatch).
-- **Risk to cover: close but obsolete.** Today time is used only by the `as_of` filter and as a tie-break, so an old article that matches the words well can beat a newer one on the same topic (e.g. last quarter's rate decision). Fix in layers: story clustering (show the newest or best article per story, also handles live-blog updates), then a freshness stage whose strength depends on the query.
+- **Close but obsolete** (the risk that motivated D17): an old article that matches the words well beating a newer one on the same topic. Now handled in two layers: freshness re-weights by age, and `dedupe` never shows an outdated version of a developing story to a recent-intent query.
 - **Live RSS check when the index is stale** (idea): if the query has recency terms and `last_indexed_at` (exposed by `/health`) is older than a threshold, poll the feeds once at query time (conditional GET, feeds only, no page fetch), add new items as `pending`, and rank them with the rest. Bounded by a time budget so latency stays predictable; results say when they come from a live check.
 - **How to evaluate:** grade 3 already rewards recent, complete answers; `age_h@10` is in every run; replay the same query at several `as_of` times and check that results move with the news.
 
@@ -195,6 +201,21 @@ Plan, not built yet:
 
   - Duplicates leave the top 10 (8% → 0%) and no story is lost (MRR story unchanged). The strict metrics drop by about 1 point only because the target is sometimes collapsed into another outlet's copy: expected, and why `mrr_story` exists.
   - Limit: lexical similarity merges clear duplicates but misses paraphrases. For "celebrity passports exposed in data breach", 5 of the top 6 still report the same leak with different words. Embeddings should raise clustering recall: a reason to add the dense model even before labels exist.
+- **Freshness evaluation** (snapshot `927e65474db9`, 3,147 articles; 108 newest-in-story queries from 54 developing stories, 595 known-item queries). MRR = newest article first; MRR story = story found:
+
+  | system | newest: MRR | newest: MRR story | "latest" queries: MRR | no-cue queries: MRR | known-item MRR | dup@10 | age_h@10 (known-item) |
+  |---|---|---|---|---|---|---|---|
+  | bm25 | 0.414 | 0.951 | 0.414 | 0.414 | 0.962 | 0.11 | 46 |
+  | bm25-dedupe | 0.573 | 0.951 | 0.941 | 0.204 | 0.944 | 0.00 | 45 |
+  | bm25-fresh | 0.549 | 0.895 | 0.618 | 0.481 | 0.953 | 0.11 | 35 |
+  | **bm25-fresh-dedupe** (default) | 0.583 | 0.895 | 0.869 | 0.297 | 0.935 | 0.00 | 35 |
+
+  - Removing "latest" from the search terms: before, "latest X" found the story less often than "X" (MRR story 0.913 vs 0.951); now they retrieve the same.
+  - Showing the newest story article for recent intent: "latest" queries MRR 0.13 → 0.94 with dedupe. Before that change, dedupe kept the best-matching (often older) article and made staleness worse.
+  - Freshness weight sweep (fresh + dedupe): neutral w 0 / 0.2 / 0.4 / 0.6 → no-cue newest MRR 0.19 / 0.30 / 0.42 / 0.49, known-item MRR 0.943 / 0.934 / 0.906 / 0.867. Kept 0.2: stronger freshness needs labels or clicks to justify. Recent-intent w 0.2 / 0.4 / 0.6 → "latest" MRR 0.90 / 0.87 / 0.85: on this set extra weight only lets other fresh stories pass the target story, because staleness inside a story is already handled by `dedupe`. Lowered from 0.6 to 0.4; the cross-story benefit cannot be measured yet.
+  - Example on the live index the morning after the Fury v Joshua fight: plain BM25 answers "fury joshua" with pre-fight predictions (Dec 7-11); the default pipeline shows the result and reactions.
+  - Cost: about +0.7 ms p50; known-item MRR −0.027 (mostly dedupe hiding the exact target behind another outlet's copy; MRR story −0.010).
+  - New issue: results can come from one outlet only (top 4 of "fury joshua" all Sky Sports). Source diversity (e.g. at most 2 per outlet in the top 10) is a cheap next stage.
 - Known issues: DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet. Harmless today (each DW article has one URL); fix together with a URL migration, to avoid duplicate rows.
 
 ## 12. Left out on purpose
@@ -229,3 +250,4 @@ Large-scale crawling, UI, auth, distributed serving, model training/fine-tuning,
 | 2026-12-11 | Evaluation harness: frozen snapshots, JSON datasets and run files, Markdown compare; hand grades 0-3 (D14) |
 | 2026-12-11 | HTTP API: FastAPI, one read-only connection per request (D15) |
 | 2026-12-11 | Story clustering (TF-IDF, threshold 0.5, 72 h) and `dedupe` stage; story-level metrics (D16) |
+| 2026-12-12 | Time intent + freshness stage; newest article per story for recent intent; default pipeline BM25 → freshness → dedupe (D17) |
