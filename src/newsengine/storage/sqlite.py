@@ -150,6 +150,11 @@ class SQLiteArticleStore:
         rows = self._query_in("SELECT * FROM articles WHERE id IN ({})", article_ids)
         return {row["id"]: _row_to_article(row) for row in rows}
 
+    def published_times(self, article_ids: Sequence[int]) -> dict[int, datetime]:
+        """Publication time per article id (cheap: no text loaded)."""
+        rows = self._query_in("SELECT id, published_at FROM articles WHERE id IN ({})", article_ids)
+        return {row["id"]: _from_db(row["published_at"]) for row in rows}
+
     def get_by_url(self, url: str) -> Article | None:
         row = self._conn.execute("SELECT * FROM articles WHERE url = ?", (url,)).fetchone()
         return _row_to_article(row) if row else None

@@ -19,3 +19,5 @@ def configure_logging(level: str = "INFO") -> None:
         handler.setFormatter(logging.Formatter(LOG_FORMAT))
         root.addHandler(handler)
     root.setLevel(level)
+    # httpx logs every request at INFO: too noisy for a collector polling hundreds of URLs.
+    logging.getLogger("httpx").setLevel(max(logging.WARNING, root.level))

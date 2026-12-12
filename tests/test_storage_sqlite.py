@@ -292,3 +292,8 @@ def test_id_lists_longer_than_one_query_chunk(store: SQLiteArticleStore) -> None
     ids = [store.upsert(make_article(url=f"https://x.example.com/{i}")) for i in range(1200)]
     assert len(store.get_many(ids)) == 1200
     assert len(store.stories_of(ids)) == 1200
+
+
+def test_published_times(store: SQLiteArticleStore) -> None:
+    a = store.upsert(make_article(url="https://x.example.com/a"))
+    assert store.published_times([a, 999]) == {a: DEFAULT_TIME}

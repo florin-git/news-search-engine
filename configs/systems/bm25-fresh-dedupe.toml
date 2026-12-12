@@ -1,0 +1,9 @@
+# BM25 + freshness (age at query time, strength by query intent) + one article per story.
+name = "bm25-fresh-dedupe"
+retriever = "bm25"
+title_weight = 3.0
+stages = ["freshness", "dedupe"]
+freshness_weight = 0.2
+freshness_half_life_h = 72.0
+freshness_intent_weight = 0.4
+freshness_intent_half_life_h = 24.0

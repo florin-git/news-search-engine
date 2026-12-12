@@ -1,6 +1,7 @@
 """`newsengine eval ...` commands. Thin adapters over `newsengine.evaluation`."""
 
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -10,7 +11,7 @@ from newsengine.evaluation.compare import format_comparison
 from newsengine.evaluation.datasets import load_dataset, save_dataset
 from newsengine.evaluation.pool import pool_for_grading, ungraded_count
 from newsengine.evaluation.runner import evaluate, load_run, save_run
-from newsengine.evaluation.synthetic import generate_known_item
+from newsengine.evaluation.synthetic import generate_known_item, generate_newest_in_story
 from newsengine.search.factory import build_searcher, load_system
 from newsengine.storage import SQLiteArticleStore
 
@@ -22,20 +23,36 @@ SystemsOption = Annotated[
 ]
 
 
+class DatasetKind(StrEnum):
+    KNOWN_ITEM = "known-item"
+    NEWEST_IN_STORY = "newest-in-story"
+
+
 @eval_app.command()
 def generate(
     db: DbOption,
-    n: Annotated[int, typer.Option(help="Articles to sample (up to 2 queries each).")] = 300,
+    kind: Annotated[
+        DatasetKind, typer.Option(help="known-item: find one article; newest-in-story: freshness.")
+    ] = DatasetKind.KNOWN_ITEM,
+    n: Annotated[int, typer.Option(help="Articles or stories to sample (2 queries each).")] = 300,
     seed: Annotated[int, typer.Option(help="Random seed (same seed = same dataset).")] = 13,
     output: Annotated[Path | None, typer.Option(help="Dataset file to write.")] = None,
 ) -> None:
-    """Create a synthetic known-item dataset from a snapshot."""
+    """Create a synthetic dataset from a snapshot."""
     with SQLiteArticleStore(db, read_only=True) as store:
         info = store.info()
         articles = list(store.iter_articles())
+        stories: dict[int, int] = {}
+        if kind is DatasetKind.NEWEST_IN_STORY:
+            if not store.has_stories():
+                raise typer.BadParameter("this snapshot has no stories; run `newsengine stories`")
+            stories = store.stories_of([a.id for a in articles if a.id is not None])
     # Queries are asked "at the end of the snapshot": every stored article is visible.
     as_of = datetime.fromisoformat(str(info["last_indexed_at"]))
-    dataset = generate_known_item(articles, n, as_of=as_of, seed=seed)
+    if kind is DatasetKind.NEWEST_IN_STORY:
+        dataset = generate_newest_in_story(articles, stories, n, as_of=as_of, seed=seed)
+    else:
+        dataset = generate_known_item(articles, n, as_of=as_of, seed=seed)
     dataset.metadata["snapshot"] = info
     path = output or Path("data") / "eval" / f"{dataset.name}.json"
     save_dataset(dataset, path)
