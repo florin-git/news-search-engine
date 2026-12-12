@@ -166,6 +166,8 @@ data/runs/*.json              one per run: config, snapshot info, metrics, per-q
 Output: an **ablation table** (BM25 → +freshness → +dedupe → +dense/RRF → +rerank), 5-10 failure cases, and notes where the two label sets disagree.
 Caveat to state: a small index limits how far results generalize.
 
+**What the synthetic sets cannot see.** Their queries are built from the articles' own words, lowercase, without stopwords. So they never contain acronyms ("US"), filler words ("situation"), compounds split into common words ("green card"), or concepts worded differently from the article ("green card" vs "H-1B visa"). A few minutes of real queries found problems that ~700 synthetic queries did not (failure cases in section 11). Real queries with hand grades are the missing piece; the query log (D19) is where they would come from.
+
 ## 9. Latency targets (CPU, to measure and report)
 BM25 < 20 ms · dense (+query embedding) < 50 ms · cross-encoder on 30 docs ~100-300 ms · end-to-end p95 < ~500 ms.
 
@@ -261,6 +263,19 @@ Still open:
   - Acronyms and fillers change nothing on the synthetic sets (their queries are lowercase), except one query whose headline really contains "news" ("bulletin 11th latest news"), lost in both newest sets.
   - The phrase boost helps known-item and "latest" queries and finds stories more often, but for no-cue queries it sometimes prefers the article whose wording matches over the newest one. Kept: larger gains on larger sets; the no-cue newest case is the weakest signal already.
   - Real queries (live index): "green card situation in the US": before, 2 relevant in the top 6 (then Christmas cards, a DUI story); after, all 5 of the top 5 relevant (green card freezes, foreign-worker wage rules, H-1B). "US election" no longer returns a French mayor. Remaining limit: each acronym form adds its own BM25 score, so an article naming the country in its title can outrank a better topic match ("UK inflation" → "U.K. bars Eritrean nationals" first).
+- **Failure cases** (real queries on the live index, 2026-12-12). Causes: **C** coverage (not in the index), **P** query parsing, **S** no semantics (words, not meaning), **R** ranking.
+
+  | query | what happened | cause | status |
+  |---|---|---|---|
+  | president in the US | "US" lowercased into the stopword "us": searched only `president`; Duterte, Ghana, Indonesia first | P, S | P fixed (D21). Still weak: "the US president" = Trump needs world knowledge |
+  | US election | searched only `election`: a French mayor first | P | fixed (D21) |
+  | green card situation in the US | "situation" was a required word, "green card" matched any "card" (Christmas cards, a DUI story); H-1B visa articles never say "green card" | P, S | P fixed (D21): top 5 all relevant now. The vocabulary gap needs dense retrieval |
+  | president in Italy | no article on Italy's president (0 mentions of Mattarella); results mention "Italy" and "president" somewhere | C, S | open: coverage |
+  | UK inflation | "U.K. bars Eritrean nationals" first: each acronym form adds BM25 score, a country in the title outweighs the topic | R | open (D21 finding) |
+  | lattice quantum chromodynamics | passes `min_match` with 2 of 3 words via an article on quantum computing and lattice cryptography | S | open: needs a semantic check |
+  | celebrity passports exposed in data breach | 5 of the top 6 report the same leak in different words: lexical story grouping misses paraphrases | S | open: embeddings for stories |
+  | many topics | the top results can all come from one outlet | R | open: a source-diversity stage |
+  | "latest ukraine" (France24 result) | the snippet shows a video-player notice left by text extraction | extraction | open (known issue) |
 - Known issues: DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet. Harmless today (each DW article has one URL); fix together with a URL migration, to avoid duplicate rows. Some extracted texts keep page boilerplate (e.g. a video-player notice on France24 pages), which can show up in snippets; a per-site cleanup or a better extractor setting would fix it.
 
 ## 12. Left out on purpose
@@ -305,3 +320,4 @@ Large-scale crawling, a full UI (only a minimal search page), auth, distributed 
 | 2026-12-12 | Delivery as a local install: `serve` fetches news, then serves while collecting (D20) |
 | 2026-12-12 | Minimal search page at `/`; snippets ignore time cues and fix spaces before punctuation |
 | 2026-12-12 | Query parsing: acronyms, filler words, phrase boost (D21) |
+| 2026-12-12 | Failure cases from real queries recorded; synthetic-set blind spots stated (section 8) |

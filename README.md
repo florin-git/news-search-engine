@@ -40,6 +40,7 @@ Press Ctrl-C to stop. A later start reuses the index and only adds what is new. 
 - **Partial texts.** Some sites block downloads or are paywalled. Their articles are searchable by title and summary only, and their links may ask for a subscription. Some texts keep page boilerplate, which can show up in snippets.
 - **Small scale.** Built and measured on a few thousand articles. It is not tuned for millions of articles or many users.
 - **Platforms.** Tested on Linux. uv also supports macOS and Windows, but they have not been tried.
+- **Evaluation blind spots.** The query sets are synthetic, built from the articles' own words, so they miss problems real queries show. Failure cases found by hand are in DESIGN.md, section 11.
 - **Evaluation data.** The numbers below come from snapshots of our own index, which are not shared because they contain article text. The evaluation commands work the same on the data you collect.
 
 ## Results
