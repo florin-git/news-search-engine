@@ -1,7 +1,7 @@
 # DESIGN: News Search Engine
 
 Living document: design choices, reasons, and status. Update it when a decision changes (see the Decision log at the end).
-Last updated: 2026-12-12 · Status: ingestion, BM25 search, evaluation, HTTP API, story dedupe, freshness and minimum term match work; local demo (UI, serve with collection) next (see section 2).
+Last updated: 2026-12-12 · Status: first version complete for local use: collection, BM25 search with minimum term match, freshness and story dedupe, evaluation harness, HTTP API, search page, query log. Next steps: dense retrieval and reranking, once labels exist (see section 2).
 
 ---
 
@@ -31,8 +31,8 @@ Given a free-text query, return a ranked list of relevant news articles, each wi
 | v1 dense retrieval + RRF fusion | planned |
 | v2 cross-encoder rerank | planned |
 | Evaluation harness: snapshots, synthetic set, runs, compare, pooling | **done** |
-| Hand-graded query set | in progress (queries drafted, grading to do) |
-| Time-sensitive ("latest") queries | **deferred** |
+| Hand-graded query set | queries drafted and pooled; grading not done (synthetic sets used instead) |
+| Time-sensitive ("latest") queries | **done** (time intent + freshness, section 10); topic-less "latest news" still open |
 | GDELT as second source | **deferred** |
 
 ## 3. Key decisions
@@ -174,12 +174,11 @@ Background: established practice and how our choices relate to it are in [docs/f
 Built (D17): rule-based time intent; explicit window → filter on `published_at`; freshness boost scaled by intent; newest article per story for recent intent; time cues removed from the search terms.
 
 Still open:
-- **Live RSS check:** measured (section 11, "Live RSS check experiment"). Worth it only as a guarded fallback when the index is more than ~1 h stale; with healthy 15-minute polling it costs about 2 s per query for about +2 points of recall.
+- **Live RSS check:** measured (section 11, "Live RSS check experiment") and not built (D20). Worth it only as a guarded fallback when the index is more than ~1 h stale; with 15-minute polling it costs about 2 s per query for about +2 points of recall, and `serve` keeps polling while it runs. Design if it is ever needed: only for recent-intent queries when `last_indexed_at` is older than ~30-60 min, a 2 s budget, one feed per host first, feeds only (no page fetch), new items stored as `pending`, and the response says results come from a live check.
 - Topic-less "latest news" → rank by recency × importance (importance = `story_size`, the number of outlets covering the story).
 - Staleness *across* stories (last week's rate decision vs today's: different stories) is handled only by the freshness decay, and cannot be measured on a corpus of a few days. Needs a longer collection and a replay set.
 - Existing systems do the same idea (query deserves freshness; Exa/Tavily expose date filters; live crawl is an escape hatch).
 - **Close but obsolete** (the risk that motivated D17): an old article that matches the words well beating a newer one on the same topic. Now handled in two layers: freshness re-weights by age, and `dedupe` never shows an outdated version of a developing story to a recent-intent query.
-- **Live RSS check when the index is stale** (idea): if the query has recency terms and `last_indexed_at` (exposed by `/health`) is older than a threshold, poll the feeds once at query time (conditional GET, feeds only, no page fetch), add new items as `pending`, and rank them with the rest. Bounded by a time budget so latency stays predictable; results say when they come from a live check.
 - **How to evaluate:** grade 3 already rewards recent, complete answers; `age_h@10` is in every run; replay the same query at several `as_of` times and check that results move with the news.
 
 ## 11. Findings that shaped the design (measured 2026-12-10)
@@ -245,11 +244,12 @@ Still open:
   - Caveats: feed windows and response times come from one measurement (a Saturday morning); `published_at` stands in for when an item appears in its feed; queries are synthetic and built from the same data.
 - **Minimum term match** (2026-12-12, snapshot `927e65474db9`). `bm25-fresh-dedupe` → `bm25-match-fresh-dedupe`:
   - Known-item (595 queries): all quality metrics unchanged (nDCG@10 0.942, MRR 0.935); p50 latency 4.7 → 3.4 ms.
-  - Newest-in-story (108 queries): recall@10 0.630 → 0.620. One query lost its target: "latest nobel prize pillay navi", whose target is an article about the chemistry Nobel that never mentions Navi Pillay (story grouping merged the two Nobel stories). Dropping it is arguably right.
+  - Newest-in-story (108 queries): recall@10 0.630 → 0.620; the "latest ..." half: MRR 0.869 → 0.860. One query lost its target: "latest nobel prize pillay navi", whose target is an article about the chemistry Nobel that never mentions Navi Pillay (story grouping merged the two Nobel stories). Dropping it is arguably right.
   - 32 hand queries: none empty, top result unchanged for all 32; average results per query 10 → 7.8 (partial matches removed from the tail).
   - 10 queries about things we did not index (e.g. "Ferrari Testarossa restoration", "tax rules for freelancers in Portugal"): 2 now return nothing, the average result count drops 10 → 4.5. The rest still match 2 of 3 or 3 of 4 words somewhere ("lattice quantum chromodynamics" → an article on quantum computing and lattice cryptography): word overlap cannot tell those apart, a semantic check could.
   - Fraction sweep (off-index empty / hand queries empty): 0.5 → 0/10, 0/32; **0.75 → 2/10, 0/32**; 1.0 → 5/10, 4/32.
   - Counting terms: one FTS5 query per term, ids filtered in Python: 0.46 ms per query, against 9.3 ms with `rowid IN (...)`, which FTS5 does not use as an index.
+- **First start of `serve` on an empty data folder** (2026-12-12, 70 feeds): feeds-only read 31 s (CBC timed out at 15 s), 2,254 articles searchable on title + description, page ready 32 s after the command. The first background poll then took 203 s: 1,092 full texts, 27 blocked, 22 failed, 1,114 left for later polls (50 pages per host per poll).
 - Known issues: DW links keep an RSS tracking parameter (`maca`) that canonicalization does not strip yet. Harmless today (each DW article has one URL); fix together with a URL migration, to avoid duplicate rows. Some extracted texts keep page boilerplate (e.g. a video-player notice on France24 pages), which can show up in snippets; a per-site cleanup or a better extractor setting would fix it.
 
 ## 12. Left out on purpose
