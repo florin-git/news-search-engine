@@ -5,22 +5,24 @@ from collections.abc import Sequence
 
 from newsengine.models import iso_utc
 from newsengine.search.base import Candidate, Query
-from newsengine.search.time_intent import topic_terms
+from newsengine.search.terms import search_terms
 
 
 def build_match_expression(text: str) -> str | None:
     """Turn free text into a safe FTS5 MATCH expression, or None if nothing to search.
 
-    Each term is double-quoted, so user input can never inject FTS5 syntax
-    (AND, NEAR, column filters, `*`, unbalanced quotes...). Terms are OR-ed: BM25 then
-    ranks documents matching more (and rarer) terms higher. FTS5 applies the index
-    tokenizer (Porter stemming) to quoted terms too, so "elections" matches "election".
-    Time cues ("latest", "today") are left out: the freshness stage handles them.
+    Every form of every term (see `terms.search_terms`) and every adjacent-word phrase is
+    double-quoted, so user input can never inject FTS5 syntax (AND, NEAR, column filters,
+    `*`, unbalanced quotes...); forms come from word tokens or fixed acronym lists. All
+    are OR-ed: BM25 ranks documents matching more (and rarer) terms higher, and a phrase
+    match adds to the score of the words it contains. FTS5 applies the index tokenizer
+    (Porter stemming) to quoted strings too, so "elections" matches "election".
     """
-    terms = topic_terms(text)
-    if not terms:
+    parsed = search_terms(text)
+    parts = list(dict.fromkeys([*parsed.forms(), *parsed.phrases]))
+    if not parts:
         return None
-    return " OR ".join(f'"{term}"' for term in terms)
+    return " OR ".join(f'"{part}"' for part in parts)
 
 
 class FTS5Retriever:
@@ -57,20 +59,24 @@ class FTS5Retriever:
 
 
 def matched_term_counts(
-    connection: sqlite3.Connection, terms: Sequence[str], article_ids: Sequence[int]
+    connection: sqlite3.Connection,
+    terms: Sequence[Sequence[str]],
+    article_ids: Sequence[int],
 ) -> dict[int, int]:
     """How many of `terms` each article contains (title or text).
 
-    Uses the same FTS5 index and tokenizer as retrieval, so stemming agrees with it
-    ("elections" counts for an article saying "election"). Articles matching no term
-    are left out of the result. Filtering ids in Python is ~20x faster than a
-    `rowid IN (...)` clause, which FTS5 does not use as an index.
+    A term is a group of alternative forms ("US" = "us", "u s", "united states", ...):
+    an article contains it if it contains any form. Uses the same FTS5 index and
+    tokenizer as retrieval, so stemming agrees with it. Articles matching no term are
+    left out. Filtering ids in Python is ~20x faster than a `rowid IN (...)` clause,
+    which FTS5 does not use as an index.
     """
     wanted = set(article_ids)
     counts: dict[int, int] = {}
     sql = "SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?"
-    for term in dict.fromkeys(terms):
-        for (article_id,) in connection.execute(sql, (f'"{term}"',)):
+    for forms in terms:
+        expression = " OR ".join(f'"{form}"' for form in dict.fromkeys(forms))
+        for (article_id,) in connection.execute(sql, (expression,)):
             if article_id in wanted:
                 counts[article_id] = counts.get(article_id, 0) + 1
     return counts

@@ -29,7 +29,7 @@ Press Ctrl-C to stop. A later start reuses the index and only adds what is new. 
 - Nothing keeps running after Ctrl-C.
 
 ## How results are ranked
-1. **Matching:** BM25 over title and text, with words in the title counting 3x. Stopwords are ignored, and word endings are folded ("elections" finds "election").
+1. **Matching:** BM25 over title and text, with words in the title counting 3x. Stopwords and filler words ("news", "situation") are ignored, and word endings are folded ("elections" finds "election"). Words typed next to each other also count as a phrase, so "green card" ranks above articles that only mention a card. "US", "UK", "EU" and "UN" typed in capitals also match their usual forms ("U.S.", "United States", "American"...).
 2. **Most words must match:** an article must contain all the query's words (for one or two words) or at least 75% of them. A query about something that is not in the index returns "No results" rather than unrelated articles.
 3. **Freshness:** among relevant articles, newer ones rank a little higher. Queries with "latest", "breaking" or "today" favour recent articles strongly. "today" and "this week" also limit results to that window. Background questions ("what is", "history of") ignore age.
 4. **One result per story:** when several outlets cover the same event, only one article is shown, with "N more articles on this story". For "latest ..." queries it is the newest one.

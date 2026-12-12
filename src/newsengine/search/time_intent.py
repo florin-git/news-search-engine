@@ -11,7 +11,7 @@ Rules are transparent and cheap; a learned classifier needs query logs we do not
 from dataclasses import dataclass
 from typing import Literal
 
-from newsengine.search.text import query_terms, tokenize
+from newsengine.search.text import tokenize
 
 Level = Literal["recent", "neutral", "evergreen"]
 
@@ -72,17 +72,6 @@ def detect_time_intent(text: str) -> TimeIntent:
     if evergreen:
         return TimeIntent("evergreen", cues=tuple(evergreen))
     return TimeIntent("neutral")
-
-
-def topic_terms(text: str) -> list[str]:
-    """Query terms without recent-time cues: "latest" says *when*, not *what*, and as a
-    search word it matches any article that happens to contain it.
-    Cues are kept if nothing else is left ("latest", "today")."""
-    intent = detect_time_intent(text)
-    cues = intent.cues if intent.level == "recent" else ()
-    cue_tokens = {token for cue in cues for token in cue.split()}
-    terms = query_terms(text)
-    return [t for t in terms if t not in cue_tokens] or terms
 
 
 def _ngrams(tokens: list[str], n: int) -> list[str]:
