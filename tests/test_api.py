@@ -124,3 +124,13 @@ def test_every_search_is_logged_without_user_data(tmp_path: Path) -> None:
     assert found.at == now and found.last_indexed_at == INDEXED_AT
     assert (empty.results, empty.candidates, empty.matched) == (0, 2, 0)
     assert "ip" not in log_path.read_text()
+
+
+def test_search_page_is_served_and_calls_the_api(client: TestClient) -> None:
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    page = response.text
+    assert 'role="search"' in page and "fetch(`/search?" in page
+    assert "innerHTML" not in page  # results are inserted as text, never as markup
+    assert "http://" not in page and "https://" not in page  # no external resources

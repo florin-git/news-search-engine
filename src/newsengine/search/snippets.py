@@ -2,9 +2,12 @@
 
 import re
 
-from newsengine.search.text import light_stem, query_terms, tokenize
+from newsengine.search.text import light_stem, tokenize
+from newsengine.search.time_intent import topic_terms
 
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+")
+# Extraction leaves a space where a link ended: "the vaccine , Ervebo ." -> "vaccine, Ervebo."
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,.;:!?)])")
 ELLIPSIS = "…"
 
 
@@ -36,10 +39,11 @@ def best_snippet(text: str, query: str, max_chars: int = 400) -> str:
     Ties go to the earlier window (news puts the key facts first). With no matching
     term at all, the lead of the article is returned. Never longer than `max_chars`.
     """
-    text = " ".join(text.split())
+    text = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", " ".join(text.split()))
     if not text:
         return ""
-    terms = {light_stem(t) for t in query_terms(query)}
+    # Topic terms only: "latest" or "today" should not decide which passage is shown.
+    terms = {light_stem(t) for t in topic_terms(query)}
     sentences = _SENTENCE_END_RE.split(text)
     # Tokenize each sentence once; windows reuse the per-sentence matches.
     matches = [[s for s in map(light_stem, tokenize(sent)) if s in terms] for sent in sentences]

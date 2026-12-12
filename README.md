@@ -39,7 +39,7 @@ By default results go through BM25 → **min_match** (an article must contain mo
 
 ## HTTP API
 ```bash
-uv run newsengine serve                          # fetch news, then serve http://127.0.0.1:8000 (docs at /docs)
+uv run newsengine serve                          # fetch news, then open http://127.0.0.1:8000 (search page; API docs at /docs)
 uv run newsengine serve --no-collect             # serve the existing index only, no network
 curl "http://127.0.0.1:8000/search?q=interest+rates&k=5"
 curl "http://127.0.0.1:8000/health"              # article count, last indexed time

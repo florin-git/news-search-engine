@@ -38,3 +38,13 @@ def test_long_sentence_is_cut_at_a_word_boundary() -> None:
 def test_whitespace_is_collapsed_and_empty_text_is_empty() -> None:
     assert best_snippet("  Line one.\n\n  Line   two. ", "two") == "Line one. Line two."
     assert best_snippet("", "anything") == ""
+
+
+def test_space_before_punctuation_is_removed() -> None:
+    text = "The first vaccine , Ervebo , was approved . It works ( mostly ) ."
+    assert best_snippet(text, "vaccine") == "The first vaccine, Ervebo, was approved. It works ( mostly)."
+
+
+def test_time_cues_do_not_choose_the_passage() -> None:
+    text = "The latest gadgets were shown. Floods hit the coast."
+    assert best_snippet(text, "latest floods", max_chars=30) == "… Floods hit the coast."
