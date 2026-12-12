@@ -1,10 +1,17 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from newsengine.search.base import Candidate, Query
-from newsengine.search.stages import Freshness, FreshnessConfig, StoryDedupe, TimeLookup
+from newsengine.search.stages import (
+    Freshness,
+    FreshnessConfig,
+    MinMatch,
+    MinMatchConfig,
+    StoryDedupe,
+    TimeLookup,
+)
 
 
 class FakeStories:
@@ -116,3 +123,57 @@ def test_dedupe_shows_the_newest_story_article_for_recent_queries() -> None:
     assert [c.article_id for c in latest] == [11, 12]  # same slot, newer article
     assert latest[0].score == 9.0  # keeps the rank its story earned
     assert latest[0].features["story_newest"] == 1.0
+
+
+# ---------- min_match ----------
+
+
+def counter(
+    contains: dict[int, set[str]],
+) -> Callable[[Sequence[str], Sequence[int]], dict[int, int]]:
+    """Fake term counter: article id -> the words it contains."""
+
+    def count(terms: Sequence[str], ids: Sequence[int]) -> dict[int, int]:
+        hits = {i: sum(t in contains.get(i, set()) for t in terms) for i in ids}
+        return {i: n for i, n in hits.items() if n}
+
+    return count
+
+
+@pytest.mark.parametrize(
+    ("n_terms", "needed"), [(1, 1), (2, 2), (3, 2), (4, 3), (5, 3), (6, 4), (8, 6)]
+)
+def test_min_match_required_terms(n_terms: int, needed: int) -> None:
+    assert MinMatchConfig().required(n_terms) == needed
+
+
+def test_min_match_drops_partial_matches_and_keeps_order() -> None:
+    stage = MinMatch(
+        counter({1: {"cricket"}, 2: {"cricket", "scores"}, 3: {"scores"}, 4: {"cricket", "scores"}})
+    )
+    candidates = [Candidate(i, score=10.0 - i) for i in (1, 2, 3, 4)]
+    kept = stage.apply(Query("cricket scores"), candidates)
+    assert [c.article_id for c in kept] == [2, 4]
+    assert kept[0].features["matched"] == 1.0
+
+
+def test_min_match_may_return_nothing() -> None:
+    stage = MinMatch(counter({1: {"scores"}}))
+    assert stage.apply(Query("cricket scores"), [Candidate(1, 1.0)]) == []
+
+
+def test_min_match_ignores_time_cues_and_stopwords() -> None:
+    stage = MinMatch(counter({1: {"cricket", "scores"}}))
+    # topic terms are "cricket scores": "latest", "the" and "today" do not have to match
+    kept = stage.apply(Query("the latest cricket scores today"), [Candidate(1, 1.0)])
+    assert [c.article_id for c in kept] == [1]
+
+
+def test_min_match_of_nothing() -> None:
+    assert MinMatch(counter({})).apply(Query("cricket"), []) == []
+
+
+@pytest.mark.parametrize("bad", [{"fraction": 0.0}, {"fraction": 1.5}, {"all_up_to": -1}])
+def test_min_match_config_validation(bad: dict[str, float]) -> None:
+    with pytest.raises(ValueError, match="min_match"):
+        MinMatchConfig(**bad)  # type: ignore[arg-type]

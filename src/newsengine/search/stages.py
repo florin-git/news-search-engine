@@ -1,17 +1,72 @@
 """Ranking stages: steps after retrieval that re-order or filter candidates."""
 
 import logging
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from newsengine.search.base import Candidate, Query
-from newsengine.search.time_intent import TimeIntent, detect_time_intent
+from newsengine.search.time_intent import TimeIntent, detect_time_intent, topic_terms
 from newsengine.storage import StoryStore
 
 logger = logging.getLogger(__name__)
 
 TimeLookup = Callable[[Sequence[int]], dict[int, datetime]]  # article id -> published_at
+# (terms, article ids) -> article id -> how many of the terms the article contains
+TermCounter = Callable[[Sequence[str], Sequence[int]], dict[int, int]]
+
+
+@dataclass(frozen=True, slots=True)
+class MinMatchConfig:
+    """How many query topic terms an article must contain.
+
+    Queries with up to `all_up_to` terms need all of them; longer queries need
+    floor(fraction * terms). Same idea and defaults as Elasticsearch's
+    `minimum_should_match: "2<75%"`.
+    """
+
+    fraction: float = 0.75
+    all_up_to: int = 2
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.fraction <= 1.0 or self.all_up_to < 0:
+            raise ValueError("min_match fraction must be in (0, 1] and all_up_to >= 0")
+
+    def required(self, n_terms: int) -> int:
+        """Terms an article must contain for a query with `n_terms` topic terms."""
+        if n_terms <= self.all_up_to:
+            return n_terms
+        return max(1, math.floor(self.fraction * n_terms))
+
+
+class MinMatch:
+    """Drop candidates that match too few of the query's topic terms.
+
+    BM25 over OR-ed terms returns an article as soon as one word matches, so a query
+    about something we never indexed still gets (unrelated) results. This stage makes
+    such queries return nothing instead. Unlike the freshness window, it may leave no
+    candidates: an honest empty list beats a misleading one.
+    Adds feature `matched`: the share of topic terms the article contains.
+    """
+
+    name = "min_match"
+
+    def __init__(self, count_matches: TermCounter, config: MinMatchConfig = MinMatchConfig()):
+        self._count_matches = count_matches
+        self._config = config
+
+    def apply(self, query: Query, candidates: list[Candidate]) -> list[Candidate]:
+        terms = topic_terms(query.text)
+        if not candidates or not terms:
+            return candidates
+        needed = self._config.required(len(terms))
+        counts = self._count_matches(terms, [c.article_id for c in candidates])
+        return [
+            replace(c, features={**c.features, "matched": counts[c.article_id] / len(terms)})
+            for c in candidates
+            if counts.get(c.article_id, 0) >= needed
+        ]
 
 
 class StoryDedupe:

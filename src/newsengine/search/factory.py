@@ -7,18 +7,29 @@ systems in evaluation means comparing two files.
 
 import tomllib
 from dataclasses import asdict, dataclass, fields
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from newsengine.config import Settings
 from newsengine.search.base import RankingStage
-from newsengine.search.lexical import FTS5Retriever
+from newsengine.search.lexical import FTS5Retriever, matched_term_counts
 from newsengine.search.searcher import Searcher
-from newsengine.search.stages import Freshness, FreshnessConfig, StoryDedupe
+from newsengine.search.stages import (
+    Freshness,
+    FreshnessConfig,
+    MinMatch,
+    MinMatchConfig,
+    StoryDedupe,
+)
 from newsengine.storage import SQLiteArticleStore
 
 RETRIEVERS = ("bm25",)
-STAGES = ("freshness", "dedupe")  # ranking stages, applied in the order a system lists them
+STAGES = (
+    "min_match",
+    "freshness",
+    "dedupe",
+)  # ranking stages, applied in the order a system lists them
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +45,9 @@ class SystemConfig:
     freshness_half_life_h: float = 72.0
     freshness_intent_weight: float = 0.4
     freshness_intent_half_life_h: float = 24.0
+    # min_match stage (see MinMatchConfig)
+    min_match_fraction: float = 0.75
+    min_match_all_up_to: int = 2
 
     def __post_init__(self) -> None:
         if self.retriever not in RETRIEVERS:
@@ -43,7 +57,8 @@ class SystemConfig:
             raise ValueError(f"unknown stages {unknown}, expected some of {STAGES}")
         if self.title_weight <= 0 or self.candidate_limit < 1:
             raise ValueError("title_weight must be > 0 and candidate_limit >= 1")
-        self.freshness()  # validates the freshness settings
+        self.freshness()  # validates the stage settings
+        self.min_match()
 
     def freshness(self) -> FreshnessConfig:
         """Settings of the freshness stage."""
@@ -53,6 +68,10 @@ class SystemConfig:
             intent_weight=self.freshness_intent_weight,
             intent_half_life_h=self.freshness_intent_half_life_h,
         )
+
+    def min_match(self) -> MinMatchConfig:
+        """Settings of the min_match stage."""
+        return MinMatchConfig(fraction=self.min_match_fraction, all_up_to=self.min_match_all_up_to)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "SystemConfig":
@@ -101,6 +120,8 @@ def build_searcher(system: SystemConfig, store: SQLiteArticleStore) -> Searcher:
 
 
 def _build_stage(name: str, system: SystemConfig, store: SQLiteArticleStore) -> RankingStage:
+    if name == "min_match":
+        return MinMatch(partial(matched_term_counts, store.connection), system.min_match())
     if name == "freshness":
         return Freshness(store.published_times, system.freshness())
     if name == "dedupe":

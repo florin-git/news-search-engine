@@ -42,7 +42,7 @@ def test_invalid_system_files(tmp_path: Path, content: str, error: str) -> None:
 def test_default_system_follows_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NEWSENGINE_TITLE_WEIGHT", "5")
     assert SystemConfig.from_settings(Settings()).title_weight == 5.0
-    assert SystemConfig.from_settings(Settings()).stages == ("freshness", "dedupe")
+    assert SystemConfig.from_settings(Settings()).stages == ("min_match", "freshness", "dedupe")
     monkeypatch.setenv("NEWSENGINE_SEARCH_STAGES", "[]")
     assert SystemConfig.from_settings(Settings()).stages == ()
 

@@ -24,7 +24,7 @@ test:  ## Run unit tests (integration tests are skipped)
 check: lint typecheck test  ## Everything CI runs. Must pass before every push.
 
 # Evaluation: make eval DB=data/snapshots/<file>.db DATASET=data/eval/<file>.json
-SYSTEMS ?= $(addprefix configs/systems/,bm25.toml bm25-dedupe.toml bm25-fresh.toml bm25-fresh-dedupe.toml)
+SYSTEMS ?= $(addprefix configs/systems/,bm25.toml bm25-dedupe.toml bm25-fresh.toml bm25-fresh-dedupe.toml bm25-match-fresh-dedupe.toml)
 
 eval:  ## Run SYSTEMS on DATASET over snapshot DB and print the comparison
 	uv run newsengine eval run --db $(DB) --dataset $(DATASET) $(addprefix --system ,$(SYSTEMS))
