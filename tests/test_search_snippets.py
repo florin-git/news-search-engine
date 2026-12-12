@@ -42,7 +42,8 @@ def test_whitespace_is_collapsed_and_empty_text_is_empty() -> None:
 
 def test_space_before_punctuation_is_removed() -> None:
     text = "The first vaccine , Ervebo , was approved . It works ( mostly ) ."
-    assert best_snippet(text, "vaccine") == "The first vaccine, Ervebo, was approved. It works ( mostly)."
+    expected = "The first vaccine, Ervebo, was approved. It works ( mostly)."
+    assert best_snippet(text, "vaccine") == expected
 
 
 def test_time_cues_do_not_choose_the_passage() -> None:
