@@ -42,6 +42,9 @@ def test_invalid_system_files(tmp_path: Path, content: str, error: str) -> None:
 def test_default_system_follows_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NEWSENGINE_TITLE_WEIGHT", "5")
     assert SystemConfig.from_settings(Settings()).title_weight == 5.0
+    assert SystemConfig.from_settings(Settings()).stages == ("freshness", "dedupe")
+    monkeypatch.setenv("NEWSENGINE_SEARCH_STAGES", "[]")
+    assert SystemConfig.from_settings(Settings()).stages == ()
 
 
 def test_active_system_prefers_the_system_file(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -61,3 +64,14 @@ def test_dedupe_stage_needs_a_stories_table(tmp_path: Path) -> None:
         pytest.raises(ValueError, match="no stories table"),
     ):
         build_searcher(SystemConfig(name="d", stages=("dedupe",)), old)
+
+
+def test_freshness_settings_flow_from_the_system_file(tmp_path: Path) -> None:
+    config = load_system(SYSTEMS_DIR / "bm25-fresh-dedupe.toml")
+    assert config.stages == ("freshness", "dedupe")
+    assert config.freshness().intent_weight == 0.4
+    with pytest.raises(ValueError, match="freshness weights"):
+        SystemConfig(name="bad", freshness_weight=2.0)
+    with SQLiteArticleStore(tmp_path / "news.db") as store:
+        timings = build_searcher(config, store).search(Query("x")).timings_ms
+        assert list(timings)[:3] == ["retrieve:bm25", "freshness", "dedupe"]

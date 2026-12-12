@@ -1,0 +1,5 @@
+# BM25 + freshness only (no dedupe), for the ablation.
+name = "bm25-fresh"
+retriever = "bm25"
+title_weight = 3.0
+stages = ["freshness"]

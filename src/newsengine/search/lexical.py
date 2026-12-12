@@ -4,7 +4,7 @@ import sqlite3
 
 from newsengine.models import iso_utc
 from newsengine.search.base import Candidate, Query
-from newsengine.search.text import query_terms
+from newsengine.search.time_intent import topic_terms
 
 
 def build_match_expression(text: str) -> str | None:
@@ -14,8 +14,9 @@ def build_match_expression(text: str) -> str | None:
     (AND, NEAR, column filters, `*`, unbalanced quotes...). Terms are OR-ed: BM25 then
     ranks documents matching more (and rarer) terms higher. FTS5 applies the index
     tokenizer (Porter stemming) to quoted terms too, so "elections" matches "election".
+    Time cues ("latest", "today") are left out: the freshness stage handles them.
     """
-    terms = query_terms(text)
+    terms = topic_terms(text)
     if not terms:
         return None
     return " OR ".join(f'"{term}"' for term in terms)
