@@ -1,0 +1,12 @@
+# Default system: BM25, then drop articles matching too few query terms (min_match),
+# then freshness, then one article per story.
+name = "bm25-match-fresh-dedupe"
+retriever = "bm25"
+title_weight = 3.0
+stages = ["min_match", "freshness", "dedupe"]
+min_match_fraction = 0.75
+min_match_all_up_to = 2
+freshness_weight = 0.2
+freshness_half_life_h = 72.0
+freshness_intent_weight = 0.4
+freshness_intent_half_life_h = 24.0

@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     candidate_limit: int = Field(default=100, ge=1)  # retrieved before ranking stages
     snippet_chars: int = Field(default=400, ge=50)
     # ranking stages of the default system; "[]" = plain BM25 (env: JSON list)
-    search_stages: list[str] = Field(default_factory=lambda: ["freshness", "dedupe"])
+    search_stages: list[str] = Field(default_factory=lambda: ["min_match", "freshness", "dedupe"])
     story_threshold: float = Field(default=0.5, gt=0, le=1)  # min cosine to join a story
     story_window_h: float = Field(default=72.0, gt=0)  # max hours between two articles
     system_file: Path | None = None  # a configs/systems/*.toml; None = the settings above

@@ -5,7 +5,7 @@ import pytest
 
 from newsengine.models import FetchStatus
 from newsengine.search import Query
-from newsengine.search.lexical import FTS5Retriever, build_match_expression
+from newsengine.search.lexical import FTS5Retriever, build_match_expression, matched_term_counts
 from newsengine.search.text import query_terms, tokenize
 from newsengine.storage import SQLiteArticleStore
 from tests.factories import DEFAULT_TIME, make_article
@@ -114,3 +114,20 @@ def test_user_input_cannot_break_fts_syntax(store: SQLiteArticleStore, nasty: st
 
 def test_empty_query_returns_nothing(store: SQLiteArticleStore) -> None:
     assert urls(store, "   ") == []
+
+
+# ---------- term counts (min_match stage) ----------
+
+
+def test_matched_term_counts_use_the_index_tokenizer(store: SQLiteArticleStore) -> None:
+    ids = {store.get_many([i])[i].url.rsplit("/", 1)[1]: i for i in range(1, 4)}
+    counts = matched_term_counts(
+        store.connection, ["flood", "coast", "election"], list(ids.values())
+    )
+    # Stemming agrees with retrieval: "flood" counts for "Floods" and "flooded".
+    assert counts == {ids["floods"]: 2, ids["rates"]: 1, ids["election"]: 1}
+
+
+def test_matched_term_counts_only_look_at_given_articles(store: SQLiteArticleStore) -> None:
+    assert matched_term_counts(store.connection, ["floods"], [3]) == {}
+    assert matched_term_counts(store.connection, ["floods"], []) == {}

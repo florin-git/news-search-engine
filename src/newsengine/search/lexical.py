@@ -1,6 +1,7 @@
 """BM25 retrieval with SQLite FTS5."""
 
 import sqlite3
+from collections.abc import Sequence
 
 from newsengine.models import iso_utc
 from newsengine.search.base import Candidate, Query
@@ -53,3 +54,23 @@ class FTS5Retriever:
             Candidate(article_id=row[0], score=row[1], features={self.name: row[1]})
             for row in self._conn.execute(sql, params)
         ]
+
+
+def matched_term_counts(
+    connection: sqlite3.Connection, terms: Sequence[str], article_ids: Sequence[int]
+) -> dict[int, int]:
+    """How many of `terms` each article contains (title or text).
+
+    Uses the same FTS5 index and tokenizer as retrieval, so stemming agrees with it
+    ("elections" counts for an article saying "election"). Articles matching no term
+    are left out of the result. Filtering ids in Python is ~20x faster than a
+    `rowid IN (...)` clause, which FTS5 does not use as an index.
+    """
+    wanted = set(article_ids)
+    counts: dict[int, int] = {}
+    sql = "SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?"
+    for term in dict.fromkeys(terms):
+        for (article_id,) in connection.execute(sql, (f'"{term}"',)):
+            if article_id in wanted:
+                counts[article_id] = counts.get(article_id, 0) + 1
+    return counts
