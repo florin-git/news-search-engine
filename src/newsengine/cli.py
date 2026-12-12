@@ -17,6 +17,7 @@ from newsengine.ingest.collector import run_periodically
 from newsengine.ingest.factory import build_collector, build_http_client
 from newsengine.ingest.feeds import load_feed_sources
 from newsengine.log import configure_logging
+from newsengine.querylog import JsonlQueryLog, NullQueryLog, QueryLog, read_records, summarize
 from newsengine.search import Query, SearchResponse
 from newsengine.search.factory import active_system, build_searcher, load_system
 from newsengine.storage import SQLiteArticleStore
@@ -197,10 +198,31 @@ def serve(
     settings = get_settings()
     config = load_system(system) if system else active_system(settings)
     db_path = settings.db_path
-    api = create_app(config, lambda: SQLiteArticleStore(db_path, read_only=True))
+    query_log: QueryLog = (
+        JsonlQueryLog(settings.query_log_path) if settings.query_log else NullQueryLog()
+    )
+    api = create_app(config, lambda: SQLiteArticleStore(db_path, read_only=True), query_log)
     uvicorn.run(
         api,
         host=host or settings.api_host,
         port=port or settings.api_port,
         log_level=settings.log_level.lower(),
     )
+
+
+@app.command()
+def queries(
+    top: Annotated[int, typer.Option(min=1, help="How many empty queries to list.")] = 20,
+) -> None:
+    """Report searches served by the API: how many found nothing, and which ones."""
+    path = get_settings().query_log_path
+    report = summarize(read_records(path), top=top)
+    if not report.total:
+        typer.echo(f"No searches logged yet ({path}).")
+        return
+    typer.echo(f"searches: {report.total} · no results: {report.empty} ({report.empty_rate:.0%})")
+    if report.top_empty:
+        typer.echo("\nMost frequent queries with no results:")
+    for item in report.top_empty:
+        when = item.last_at.strftime("%Y-%m-%d %H:%M")
+        typer.echo(f"  {item.count:4d}  {item.example}  (last {when}; terms: {item.key})")

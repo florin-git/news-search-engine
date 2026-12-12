@@ -45,6 +45,13 @@ curl "http://127.0.0.1:8000/health"              # article count, last indexed t
 ```
 `/search` takes `q`, `k` (1-100) and an optional `as_of` time. It returns ranked articles (title, link, source, time, snippet, score) and per-stage timings. The API reads the database without blocking the collector, so both can run at once.
 
+### Query log
+Every search served by the API is appended to `data/logs/queries.jsonl`: time, query text, time intent, result counts, latency and when the index was last updated. Nothing about the user is stored (no IP address). It stays on your machine. Turn it off with `NEWSENGINE_QUERY_LOG=false`.
+```bash
+uv run newsengine queries          # share of searches with no results, most frequent empty queries
+```
+Queries that keep finding nothing show topics the index does not cover; adding feeds for them is the fix.
+
 ## Evaluating
 Evaluation runs on a frozen copy of the database, so numbers are reproducible while the collector keeps running.
 ```bash
@@ -85,6 +92,7 @@ Settings are read from environment variables prefixed with `NEWSENGINE_`, or fro
 | `NEWSENGINE_SYSTEM_FILE` | none | System config used by `search` and `serve` (e.g. `configs/systems/bm25.toml`) |
 | `NEWSENGINE_API_HOST` | `127.0.0.1` | API bind address |
 | `NEWSENGINE_API_PORT` | `8000` | API port |
+| `NEWSENGINE_QUERY_LOG` | `true` | Record searches served by the API in `data/logs/queries.jsonl` |
 
 All settings are in `src/newsengine/config.py`.
 
@@ -93,6 +101,7 @@ All settings are in `src/newsengine/config.py`.
 src/newsengine/   core library (CLI and API are thin adapters over it)
   ingest/         feeds, URL canonicalization, polite HTTP, extraction, collector
   storage/        SQLite repository + FTS5 index
+  querylog.py     query log (JSON Lines) and the empty-query report
   search/         retrievers, time intent, ranking stages (min_match, freshness, dedupe), snippets, Searcher
   indexing/       derived indexes: story clusters
   api/            HTTP API (FastAPI)

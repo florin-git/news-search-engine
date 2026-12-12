@@ -35,6 +35,8 @@ class SearchResponse:
     results: list[SearchResult]
     candidates: int  # how many the retriever returned
     timings_ms: dict[str, float]  # per stage, in pipeline order
+    # candidates left after each ranking stage, e.g. {"min_match": 4, "dedupe": 3}
+    stage_counts: dict[str, int] = field(default_factory=dict)
 
     @property
     def total_ms(self) -> float:
@@ -93,9 +95,11 @@ class Searcher:
             candidates = self._retriever.retrieve(query, max(self._candidate_limit, query.k))
         retrieved = len(candidates)
 
+        counts: dict[str, int] = {}
         for stage in self._stages:
             with self._timed(timings, stage.name):
                 candidates = stage.apply(query, candidates)
+            counts[stage.name] = len(candidates)
 
         top = candidates[: query.k]
         with self._timed(timings, "hydrate"):
@@ -108,7 +112,7 @@ class Searcher:
                 if candidate.article_id in articles  # deleted since indexing: skip
             ]
 
-        return SearchResponse(query, results, retrieved, timings)
+        return SearchResponse(query, results, retrieved, timings, counts)
 
     def _to_result(
         self, candidate: Candidate, article: Article, query: Query, with_snippet: bool

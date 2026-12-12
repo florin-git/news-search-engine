@@ -65,6 +65,7 @@ def test_stages_run_in_order_and_are_timed(store: SQLiteArticleStore) -> None:
     assert [r.article_id for r in response.results] == [3, 2, 1]
     assert list(response.timings_ms) == ["retrieve:fixed", "reverse", "hydrate", "snippets"]
     assert response.total_ms == pytest.approx(sum(response.timings_ms.values()))
+    assert response.stage_counts == {"reverse": 3}
 
 
 def test_retrieves_at_least_k_candidates(store: SQLiteArticleStore) -> None:
