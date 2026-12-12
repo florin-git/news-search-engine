@@ -94,3 +94,19 @@ def test_full_evaluation_flow(tmp_path: Path) -> None:
     [query] = load_dataset(hand).queries
     assert query.judgments[0].grade is None
     assert query.as_of is not None  # filled with the snapshot time
+
+
+def test_generate_newest_in_story(tmp_path: Path) -> None:
+    seed_live_db()
+    invoke("stories")
+    snap = tmp_path / "snap.db"
+    invoke("snapshot", "--output", str(snap))
+    out = tmp_path / "newest.json"
+    invoke("eval", "generate", "--db", str(snap), "--kind", "newest-in-story", "--output", str(out))
+    assert load_dataset(out).metadata["generator"] == "newest_in_story"
+
+    with SQLiteArticleStore(snap) as store:  # simulate a snapshot from before stories existed
+        store.connection.execute("DROP TABLE stories")
+    old = runner.invoke(app, ["eval", "generate", "--db", str(snap), "--kind", "newest-in-story"])
+    assert old.exit_code != 0
+    assert "no stories" in old.output

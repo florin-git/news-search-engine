@@ -1,11 +1,15 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from newsengine.evaluation.synthetic import (
     KIND_BODY,
+    KIND_NEWEST,
+    KIND_NEWEST_NOCUE,
     KIND_TITLE,
     body_query,
     document_frequencies,
     generate_known_item,
+    generate_newest_in_story,
+    story_query,
     title_query,
 )
 from newsengine.models import Article, FetchStatus
@@ -95,3 +99,54 @@ def test_generate_skips_articles_published_after_as_of() -> None:
     dataset = generate_known_item([*corpus(), future], 10, as_of=AS_OF, seed=1)
     targets = {j.url for q in dataset.queries for j in q.judgments}
     assert "https://a.example.com/future" not in targets
+
+
+def developing_corpus() -> tuple[list[Article], dict[int, int]]:
+    """Story 1: three articles over 10 h. Story 4: three articles within 1 h. Article 7 alone."""
+
+    def art(i: int, title: str, hours: float) -> Article:
+        return make_article(
+            id=i,
+            url=f"https://site{i}.example.com/a",
+            title=title,
+            published_at=AS_OF - timedelta(hours=hours),
+        )
+
+    articles = [
+        art(1, "Volcano erupts on Tenerife", 12),
+        art(2, "Tenerife volcano: thousands evacuated", 6),
+        art(3, "Tenerife volcano eruption slows", 2),
+        art(4, "Bank holds interest rates", 3),
+        art(5, "Interest rates unchanged by bank", 2.5),
+        art(6, "Why the bank kept interest rates", 2),
+        art(7, "Football final tonight", 1),
+    ]
+    stories = {1: 1, 2: 1, 3: 1, 4: 4, 5: 4, 6: 4, 7: 7}
+    return articles, stories
+
+
+def test_story_query_uses_words_shared_by_headlines() -> None:
+    articles, _ = developing_corpus()
+    df, n = document_frequencies(articles)
+    assert set(story_query(articles[:3], df, n).split()) == {"tenerife", "volcano"}
+
+
+def test_newest_in_story_targets_the_latest_article_of_developing_stories() -> None:
+    articles, stories = developing_corpus()
+    dataset = generate_newest_in_story(articles, stories, 10, as_of=AS_OF, min_span_h=6)
+
+    assert dataset.metadata["developing_stories"] == 1  # story 4 spans only 1 h
+    by_kind = {q.kind: q for q in dataset.queries}
+    assert set(by_kind) == {KIND_NEWEST, KIND_NEWEST_NOCUE}
+    assert by_kind[KIND_NEWEST].text.startswith("latest ")
+    assert by_kind[KIND_NEWEST].text.removeprefix("latest ") == by_kind[KIND_NEWEST_NOCUE].text
+    [judgment] = by_kind[KIND_NEWEST].judgments
+    assert judgment.url == "https://site3.example.com/a"  # the newest of story 1
+    assert by_kind[KIND_NEWEST].as_of == AS_OF
+
+
+def test_newest_in_story_ignores_articles_after_as_of() -> None:
+    articles, stories = developing_corpus()
+    early = AS_OF - timedelta(hours=5)  # the 2 h-old article is not published yet
+    dataset = generate_newest_in_story(articles, stories, 10, as_of=early, min_span_h=1)
+    assert dataset.queries == ()  # story 1 has only 2 articles by then
